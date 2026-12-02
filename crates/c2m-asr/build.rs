@@ -52,12 +52,24 @@ fn main() {
         ));
         return;
     };
-    // OUT_DIR = <target>/[<triple>/]<profile>/build/<pkg>-<hash>/out, so
-    // this is the executable's directory. Cargo has no stable way to
-    // name it; the layout is also hard-coded by the consumers of this
-    // copy: release.yml ("Collect mlx.metallib"),
-    // desktop/scripts/package.py and desktop/scripts/ux_fixture.py.
-    let exe_dir = out_dir.join("../../../");
+    // OUT_DIR = <target>/[<triple>/]<profile>/build/<pkg>-<hash>/out (Cargo
+    // before 1.100) or <target>/[<triple>/]<profile>/build/<pkg>/<hash>/out
+    // (its build-dir layout since), so the parent of the `build` directory is
+    // the executable's directory. Cargo has no stable way to name it; the
+    // layout is also hard-coded by the consumers of this copy: release.yml
+    // ("Collect mlx.metallib"), desktop/scripts/package.py and
+    // desktop/scripts/ux_fixture.py.
+    let Some(exe_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+    else {
+        without_metallib(&format!(
+            "无法从 OUT_DIR（{}）推出可执行文件目录",
+            out_dir.display()
+        ));
+        return;
+    };
     let dest = exe_dir.join("mlx.metallib");
     if let Err(error) = std::fs::copy(&bundle, &dest) {
         without_metallib(&format!(

@@ -602,7 +602,7 @@ where
     /// Takes `requests` from the step's budget for asking for parts, if it has them.
     fn spend(&self, requests: usize) -> bool {
         self.isolation_budget
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |left| left.checked_sub(requests),

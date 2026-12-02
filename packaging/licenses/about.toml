@@ -23,3 +23,7 @@ accepted = [
     "Unicode-3.0",
     "Zlib",
 ]
+
+# Accepted for this crate only; see the BSL-1.0 exception in deny.toml.
+[xxhash-rust]
+accepted = ["BSL-1.0"]

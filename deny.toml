@@ -55,12 +55,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
-# Never compiled: rav1e depends on libfuzzer-sys only under cfg(fuzzing). rav1e comes in
-# through image's default AVIF encoder, which gpui-base 0.11's test-support feature
-# enables (the desktop's capture feature and dev-dependencies); nothing of it ships.
-# Goes when gpui-base takes image without default features.
+# BSL-1.0 (Boost) is permissive: its notice must stay with source copies, not with
+# binaries. xxhash-rust comes in through notify 9 (gpui-component's file watcher) and
+# ships in the desktop; packaging/licenses/about.toml accepts it for that crate only.
 exceptions = [
-    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
 [bans]
