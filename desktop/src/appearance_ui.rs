@@ -342,13 +342,7 @@ fn scale_preview_surface(target: f32, panel_size: Size<Pixels>) -> LocalScale {
                     course2md::tr!("字幕"),
                 )),
         )
-        .child(
-            div()
-                .h(px(1.))
-                .w_full()
-                .flex_shrink_0()
-                .bg(color(ColorRole::OUTLINE_VARIANT)),
-        )
+        .child(MaterialDivider::new("scale-preview-divider"))
         .child(
             accessible_text(
                 "scale-preview-note-body",
@@ -745,12 +739,7 @@ impl Desktop {
                 .on_click(close),
             )
             .modal(open)
-            .on_dismiss({
-                let this = cx.weak_entity();
-                move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_palette_picker(cx));
-                }
-            })
+            .on_dismiss(crate::weak_dismiss(cx, Self::close_palette_picker))
             .into_any_element()
     }
 

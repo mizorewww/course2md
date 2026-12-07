@@ -280,28 +280,23 @@ pub(crate) struct CommandsButton {
 
 impl RenderOnce for CommandsButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let button = ElementId::NamedChild(Arc::new(self.id.clone()), "button".into());
-        let tip = ElementId::NamedChild(Arc::new(self.id.clone()), "tip".into());
         let items = ElementId::NamedChild(Arc::new(self.id.clone()), "items".into());
-        ui::menu(
+        let tonal = self.tonal;
+        ui::overflow_menu_with(
             self.id,
-            MaterialTooltip::plain(tip, self.label.clone()).trigger(
-                IconButton::new(
-                    button,
-                    symbols::more_vert(),
-                    self.subject.unwrap_or(self.label),
-                )
-                .when(self.tonal, |button| {
+            self.label.clone(),
+            self.subject.unwrap_or(self.label),
+            move |button| {
+                button.when(tonal, |button| {
                     button
                         .variant(IconButtonVariant::Tonal)
                         .tone(ButtonTone::Neutral)
-                }),
-            ),
+                })
+            },
             command_menu(items, self.width, self.commands),
             window,
             cx,
         )
-        .anchor(Anchor::TopRight)
     }
 }
 
@@ -1151,18 +1146,15 @@ impl Desktop {
 
     /// The narrow window's folder navigation: the same tree, in a sheet.
     fn places_sheet(&self, nav_counts: &NavCounts, cx: &mut Context<Self>) -> impl IntoElement {
-        let desktop = cx.weak_entity();
         MaterialSideSheet::new("library-places-sheet")
             .modal(true)
             .open(self.library_ui.places_open)
             .headline(course2md::tr!("文件夹"))
             .close_button(course2md::tr!("关闭"))
-            .on_dismiss(move |_, cx| {
-                let _ = desktop.update(cx, |this, cx| {
-                    this.library_ui.places_open = false;
-                    cx.notify();
-                });
-            })
+            .on_dismiss(crate::weak_dismiss(cx, |this, cx| {
+                this.library_ui.places_open = false;
+                cx.notify();
+            }))
             .child(div().pl(rem(8.)).pr(rem(16.)).child(self.folder_tree(
                 ColorRole::SURFACE_CONTAINER_LOW,
                 nav_counts,

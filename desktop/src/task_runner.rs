@@ -91,11 +91,6 @@ impl Desktop {
         }
     }
 
-    /// The task with this id, if the record is readable.
-    pub(crate) fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a TaskRecord> {
-        self.records.read(cx).task(id)
-    }
-
     /// Change the current draft and record it.
     pub(crate) fn update_draft(
         &mut self,

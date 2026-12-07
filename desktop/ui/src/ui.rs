@@ -111,6 +111,39 @@ pub fn menu(
         .on_open_change(set_open)
 }
 
+/// A `more_vert` icon button with a plain tooltip opening a top-right-anchored menu.
+pub fn overflow_menu(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    menu: MaterialMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> MenuPopup {
+    overflow_menu_with(id, tooltip, aria_label, |button| button, menu, window, cx)
+}
+
+/// Like [`overflow_menu`], with custom styling on the `IconButton` trigger.
+pub fn overflow_menu_with(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    aria_label: impl Into<SharedString>,
+    configure: impl FnOnce(IconButton) -> IconButton,
+    menu: MaterialMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> MenuPopup {
+    let id = id.into();
+    let trigger = MaterialTooltip::plain(child_id(&id, "tip"), tooltip.into()).trigger(configure(
+        IconButton::new(
+            child_id(&id, "button"),
+            crate::symbols::more_vert(),
+            aria_label,
+        ),
+    ));
+    self::menu(id, trigger, menu, window, cx).anchor(Anchor::TopRight)
+}
+
 /// An icon button whose plain tooltip names it with its label.
 pub fn tip_button(
     id: impl Into<ElementId>,
@@ -214,6 +247,24 @@ pub fn shaped_width(text: &str, size: f32, weight: FontWeight, window: &Window) 
             .shape_line(text.clone(), px(size), &[style.to_run(text.len())], None)
             .width,
     )
+}
+
+/// Shaped width of `text` in an explicit font family (such as the theme's monospace font)
+/// at `size` (`AbsoluteLength` resolved against `window.rem_size()`).
+pub fn shaped_width_in_font(
+    text: &str,
+    size: AbsoluteLength,
+    font_family: SharedString,
+    window: &Window,
+) -> Pixels {
+    let mut style = window.text_style();
+    style.font_family = font_family;
+    let text = SharedString::from(text.to_owned());
+    let font_size = size.to_pixels(window.rem_size());
+    window
+        .text_system()
+        .shape_line(text.clone(), font_size, &[style.to_run(text.len())], None)
+        .width
 }
 
 /// Whether a small segmented group of `labels`, each with an icon when `icons`, fits

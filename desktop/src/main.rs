@@ -185,6 +185,85 @@ impl<T: 'static> Change<T> for Entity<T> {
     }
 }
 
+/// Views that hold the shared `Records` entity; [`RecordsExt`] provides uniform accessors.
+pub(crate) trait HasRecords {
+    fn records(&self) -> &Entity<desktop_store::records::Records>;
+}
+
+pub(crate) trait RecordsExt: HasRecords {
+    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a workspace::Workspace> {
+        self.records().read(cx).workspace.as_ref()
+    }
+
+    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
+        &self.records().read(cx).library
+    }
+
+    fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a workspace::TaskRecord> {
+        self.records().read(cx).task(id)
+    }
+
+    fn with_workspace<R>(
+        &self,
+        cx: &mut App,
+        change: impl FnOnce(&mut workspace::Workspace) -> R,
+    ) -> Option<R> {
+        self.records()
+            .change(cx, |records, _| records.workspace.as_mut().map(change))
+    }
+}
+
+impl<T: HasRecords> RecordsExt for T {}
+
+impl HasRecords for Desktop {
+    fn records(&self) -> &Entity<desktop_store::records::Records> {
+        &self.records
+    }
+}
+
+/// Builds an `on_dismiss` callback that updates a weak entity handle if it is still alive.
+pub(crate) fn weak_dismiss<T: 'static>(
+    cx: &Context<T>,
+    dismiss: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let entity = cx.weak_entity();
+    move |_, cx| {
+        let _ = entity.update(cx, |this, cx| dismiss(this, cx));
+    }
+}
+
+pub(crate) enum PathPick {
+    Selected(PathBuf),
+    Cancelled,
+    Failed(anyhow::Error),
+    Interrupted(String),
+}
+
+/// Opens the native single-file or single-folder chooser and resolves to one outcome.
+pub(crate) fn pick_single_path(
+    directories: bool,
+    prompt: &'static str,
+    cx: &App,
+) -> impl std::future::Future<Output = PathPick> + use<> {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: !directories,
+        directories,
+        multiple: false,
+        prompt: Some(prompt.into()),
+    });
+    async move {
+        match receiver.await {
+            Ok(Ok(Some(paths))) => paths
+                .into_iter()
+                .next()
+                .map_or(PathPick::Cancelled, PathPick::Selected),
+            Ok(Ok(None)) => PathPick::Cancelled,
+            Ok(Err(error)) => PathPick::Failed(error),
+            Err(error) => PathPick::Interrupted(error.to_string()),
+        }
+    }
+}
+
 actions!(
     course2md_desktop,
     [Quit, OpenSettings, OpenAbout, ImportVideo, SearchContent]
@@ -704,44 +783,20 @@ impl Desktop {
     fn value(&self, field: Field, cx: &App) -> String {
         self.inputs[&field].read(cx).value().trim().to_string()
     }
-    /// The workspace record, when it could be read.
-    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a workspace::Workspace> {
-        self.records.read(cx).workspace.as_ref()
-    }
-    /// The libraries' notes as last scanned.
-    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
-        &self.records.read(cx).library
-    }
-    /// Changes the workspace record, when it could be read.
-    fn with_workspace<R>(
-        &self,
-        cx: &mut App,
-        change: impl FnOnce(&mut workspace::Workspace) -> R,
-    ) -> Option<R> {
-        self.records
-            .change(cx, |records, _| records.workspace.as_mut().map(change))
-    }
     fn pick_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(course2md::tr!("选择课程视频").into()),
-        });
+        let pick = pick_single_path(false, course2md::tr!("选择课程视频"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = prompt.await;
+            let result = pick.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.first() {
-                            this.inputs[&Field::Source].update(cx, |state, cx| {
-                                state.set_value(path.display().to_string(), window, cx)
-                            });
-                            this.inspect_source(window, cx);
-                        }
+                    PathPick::Selected(path) => {
+                        this.inputs[&Field::Source].update(cx, |state, cx| {
+                            state.set_value(path.display().to_string(), window, cx)
+                        });
+                        this.inspect_source(window, cx);
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(_)) | Err(_) => {
+                    PathPick::Cancelled => {}
+                    PathPick::Failed(_) | PathPick::Interrupted(_) => {
                         this.import
                             .set_issue(desktop_tasks::import::WorkbenchIssue::input(
                                 course2md::tr!("无法打开文件选择器"),

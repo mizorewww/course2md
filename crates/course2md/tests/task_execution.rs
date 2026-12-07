@@ -10,7 +10,7 @@ use course2md::{
     timeline::TranscriptEvent,
 };
 use std::{
-    io::{Read, Write},
+    io::Write,
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::{
@@ -493,50 +493,20 @@ impl Drop for MockAi {
     }
 }
 
-/// Read one HTTP/1.1 request with a Content-Length body and parse the body as JSON.
+/// Read one HTTP/1.1 request and parse its body as JSON using `c2m_test_http`.
 fn read_json_request(stream: &mut std::net::TcpStream) -> Result<serde_json::Value, String> {
     // BSD may inherit the listener's mode; reads below block with a bound.
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .map_err(|error| error.to_string())?;
-    let mut data = Vec::new();
-    let mut buffer = [0u8; 4096];
-    let mut read = |data: &mut Vec<u8>| -> Result<(), String> {
-        let size = stream
-            .read(&mut buffer)
-            .map_err(|error| format!("reading the request: {error}"))?;
-        if size == 0 {
-            return Err(format!(
-                "connection closed mid-request after {} bytes",
-                data.len()
-            ));
-        }
-        data.extend_from_slice(&buffer[..size]);
-        Ok(())
-    };
-    let header_end = loop {
-        read(&mut data)?;
-        if let Some(index) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-            break index + 4;
-        }
-    };
-    let header = String::from_utf8_lossy(&data[..header_end]).into_owned();
-    let length = header
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())?
-        })
-        .ok_or_else(|| format!("request without Content-Length:\n{header}"))?;
-    while data.len() < header_end + length {
-        read(&mut data)?;
+    let request = c2m_test_http::read_request(stream);
+    if request.head.is_empty() {
+        return Err("connection closed before HTTP headers arrived".into());
     }
-    let body = &data[header_end..header_end + length];
-    serde_json::from_slice(body).map_err(|error| {
+    serde_json::from_slice(&request.body).map_err(|error| {
         format!(
             "request body is not JSON ({error}): {}",
-            String::from_utf8_lossy(body)
+            String::from_utf8_lossy(&request.body)
         )
     })
 }

@@ -53,7 +53,7 @@
 //! shows the idle result state ("操作已完成"). `dialog:storage~move:<folder>` runs a
 //! real move of the first library, and `dialog:storage~link` a real reassociation,
 //! so use them only on a fixture; the harness fakes none of their states.
-use crate::Change as _;
+use crate::{Change as _, RecordsExt as _};
 use crate::{Desktop, Page, settings_ui::SettingsTab};
 use gpui::{App, AsyncWindowContext, WeakEntity, Window};
 use gpui_kit::component::WindowExt as _;

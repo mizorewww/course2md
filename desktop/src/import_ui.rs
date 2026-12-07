@@ -1,6 +1,6 @@
 //! The workbench: paste a link or drop a local video, preview its metadata and text
 //! source, and submit an in-place conversion task.
-use crate::Change as _;
+use crate::{Change as _, RecordsExt as _};
 use crate::{
     Desktop, Field, Page, notes::Course, source, symbols, task_ui::CardPlace, ui, workspace,
 };
@@ -295,14 +295,9 @@ impl Desktop {
             return;
         };
         let source_generation = self.import.preview_generation;
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(course2md::tr!("选择 SRT 或 VTT 字幕").into()),
-        });
+        let pick = crate::pick_single_path(false, course2md::tr!("选择 SRT 或 VTT 字幕"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = prompt.await;
+            let result = pick.await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.import.preview_generation != source_generation
                     || !this
@@ -314,22 +309,17 @@ impl Desktop {
                     return;
                 }
                 match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.attach_subtitle(path, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => {
+                    crate::PathPick::Selected(path) => this.attach_subtitle(path, cx),
+                    crate::PathPick::Cancelled => {}
+                    crate::PathPick::Failed(error) => {
                         this.import
                             .set_issue(WorkbenchIssue::subtitle(course2md::tr!(
                                 "无法打开字幕选择器：{}",
                                 format!("{error:#}")
                             )));
                     }
-                    Err(error) => {
-                        this.import
-                            .set_issue(WorkbenchIssue::subtitle(error.to_string()));
+                    crate::PathPick::Interrupted(error) => {
+                        this.import.set_issue(WorkbenchIssue::subtitle(error));
                     }
                 }
                 cx.notify();

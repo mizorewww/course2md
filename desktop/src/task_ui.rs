@@ -1,7 +1,7 @@
 //! The task page: 4 clean groups (`Running`, `Attention`, `Queued`, `Finished`),
 //! in-place course task cards, stage rows, and copyable diagnostic logs.
 use crate::{
-    Desktop, Page, activity,
+    Desktop, HasRecords, Page, RecordsExt as _, activity,
     import_ui::{self, video_cover, video_title},
     symbols, ui,
     workspace::{TaskRecord, TaskStatus},
@@ -338,18 +338,6 @@ impl TasksPage {
             self.notice = notice;
             cx.notify();
         }
-    }
-
-    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a crate::workspace::Workspace> {
-        self.records.read(cx).workspace.as_ref()
-    }
-
-    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
-        &self.records.read(cx).library
-    }
-
-    fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a TaskRecord> {
-        self.records.read(cx).task(id)
     }
 
     fn task_library<'a>(
@@ -849,21 +837,14 @@ impl TasksPage {
     ) -> AnyElement {
         let id = &task.id;
         let label = course2md::tr!("更多操作");
-        let trigger =
-            MaterialTooltip::plain(SharedString::from(format!("task-more-tip-{id}")), label)
-                .trigger(IconButton::new(
-                    SharedString::from(format!("task-more-{id}")),
-                    symbols::more_vert(),
-                    label,
-                ));
-        ui::menu(
+        ui::overflow_menu(
             SharedString::from(format!("task-more-menu-{id}")),
-            trigger,
+            label,
+            label,
             items,
             window,
             cx,
         )
-        .anchor(Anchor::TopRight)
         .into_any_element()
     }
 
@@ -929,7 +910,13 @@ impl TasksPage {
         .detach();
     }
 
-    fn task_log_panel(&mut self, id: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+    fn task_log_panel(
+        &mut self,
+        id: &str,
+        text: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let scroll = self
             .task_list
             .log_scrolls
@@ -941,7 +928,10 @@ impl TasksPage {
         let lines: Vec<&str> = text.lines().collect();
         let line_count = lines.len().max(1);
         let gutter_digits = line_count.to_string().len().max(2);
-        let gutter_width = rem((gutter_digits as f32) * 8. + 8.);
+        let widest_no = "9".repeat(gutter_digits);
+        let gutter_width =
+            ui::shaped_width_in_font(&widest_no, TEXT_AUX.into(), mono_font.clone(), window)
+                + rem(8.).to_pixels(window.rem_size());
         let task_id = id.to_owned();
         let copy_text = text.clone();
 
@@ -1762,7 +1752,7 @@ impl TasksPage {
         });
         let log = task_log_text(task)
             .filter(|_| self.task_list.logs_open.contains(&id))
-            .map(|text| self.task_log_panel(&id, text, cx));
+            .map(|text| self.task_log_panel(&id, text, window, cx));
 
         v_flex()
             .w_full()
@@ -1859,6 +1849,12 @@ impl TasksPage {
                 };
                 (label, stage.fraction)
             })
+    }
+}
+
+impl HasRecords for TasksPage {
+    fn records(&self) -> &Entity<Records> {
+        &self.records
     }
 }
 

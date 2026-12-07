@@ -10,38 +10,32 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// 配置目录（XDG_CONFIG_HOME / Windows %APPDATA% / ~/.config）。
-pub fn config_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("XDG_CONFIG_HOME") {
+fn xdg_or_home_dir(xdg_env: &str, win_env: &str, unix_dotdir: &str) -> PathBuf {
+    if let Some(d) = std::env::var_os(xdg_env) {
         return PathBuf::from(d).join("course2md");
     }
     #[cfg(windows)]
     {
-        if let Some(d) = std::env::var_os("APPDATA") {
+        if let Some(d) = std::env::var_os(win_env) {
             return PathBuf::from(d).join("course2md");
         }
     }
+    #[cfg(not(windows))]
+    let _ = win_env;
     home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
+        .join(unix_dotdir)
         .join("course2md")
+}
+
+/// 配置目录（XDG_CONFIG_HOME / Windows %APPDATA% / ~/.config）。
+pub fn config_dir() -> PathBuf {
+    xdg_or_home_dir("XDG_CONFIG_HOME", "APPDATA", ".config")
 }
 
 /// 缓存目录（模型等）。
 pub fn cache_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(d).join("course2md");
-    }
-    #[cfg(windows)]
-    {
-        if let Some(d) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(d).join("course2md");
-        }
-    }
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".cache")
-        .join("course2md")
+    xdg_or_home_dir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache")
 }
 
 pub fn model_dir_from(opt: Option<&Path>) -> PathBuf {

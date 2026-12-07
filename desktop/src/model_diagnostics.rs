@@ -1,6 +1,6 @@
 //! Model evidence is loaded in the background; preparation uses the existing model job.
 //! One surface reports a model everywhere: setup, settings and the workbench.
-use crate::Change;
+use crate::{Change, RecordsExt as _};
 use crate::{
     Desktop, Kind, activity, provider_label, symbols,
     ui::{self, AsyncStatus},

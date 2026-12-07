@@ -1,5 +1,5 @@
 //! Controlled library migration and explicit cleanup of verified old-location backups.
-use crate::Change as _;
+use crate::{Change as _, RecordsExt as _};
 use crate::{
     Desktop,
     course_library::CommandsButton,
@@ -83,27 +83,19 @@ impl Desktop {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
+        let pick = crate::pick_single_path(true, prompt, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
+            let result = pick.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match answer {
-                    Ok(Ok(paths)) => {
-                        if let Some(folder) = paths.into_iter().flatten().next() {
-                            then(this, folder, window, cx);
-                        }
-                    }
-                    Ok(Err(error)) => this.storage_refused(
+                match result {
+                    crate::PathPick::Selected(folder) => then(this, folder, window, cx),
+                    crate::PathPick::Cancelled => {}
+                    crate::PathPick::Failed(error) => this.storage_refused(
                         op,
                         course2md::tr!("无法选择文件夹：{}", format!("{error:#}")),
                         cx,
                     ),
-                    Err(error) => this.storage_refused(
+                    crate::PathPick::Interrupted(error) => this.storage_refused(
                         op,
                         course2md::tr!("无法打开文件选择器：{}", error),
                         cx,
