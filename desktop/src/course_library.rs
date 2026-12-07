@@ -300,6 +300,14 @@ impl RenderOnce for CommandsButton {
     }
 }
 
+struct LibraryRowCtx<'a> {
+    index: usize,
+    last: bool,
+    focus: Option<FocusHandle>,
+    columns: Option<usize>,
+    nav_counts: &'a NavCounts,
+}
+
 impl Desktop {
     /// Notes already made from the video with this identity.
     pub(crate) fn notes_for_source<'a>(
@@ -1260,7 +1268,17 @@ impl Desktop {
             let focus = focus.get(index).cloned();
             desktop
                 .update(cx, |this, cx| {
-                    this.library_item(item, index, last, focus, columns, &nav_counts, cx)
+                    this.library_item(
+                        item,
+                        LibraryRowCtx {
+                            index,
+                            last,
+                            focus,
+                            columns,
+                            nav_counts: &nav_counts,
+                        },
+                        cx,
+                    )
                 })
                 .unwrap_or_else(|_| div().into_any_element())
         })
@@ -1290,13 +1308,16 @@ impl Desktop {
     fn library_item(
         &mut self,
         item: &LibraryItem,
-        index: usize,
-        last: bool,
-        focus: Option<FocusHandle>,
-        columns: Option<usize>,
-        nav_counts: &NavCounts,
+        row: LibraryRowCtx<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let LibraryRowCtx {
+            index,
+            last,
+            focus,
+            columns,
+            nav_counts,
+        } = row;
         let content = match item {
             LibraryItem::Status(message) => ui::async_status(
                 ("library-status", index),
