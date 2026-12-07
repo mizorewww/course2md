@@ -51,7 +51,7 @@ pub(crate) fn cover_width(window: &Window) -> Rems {
     rem(if is_compact(window) { 200. } else { 256. })
 }
 
-pub(crate) fn cover_fill(cover: PathBuf) -> Img {
+pub(crate) fn cover_fill(cover: Arc<RenderImage>) -> Img {
     img(cover)
         .absolute()
         .inset_0()
@@ -59,7 +59,20 @@ pub(crate) fn cover_fill(cover: PathBuf) -> Img {
         .object_fit(ObjectFit::Cover)
 }
 
-pub(crate) fn video_cover(cover: Option<PathBuf>, width: Rems) -> Div {
+pub(crate) fn video_cover(
+    cover: Option<PathBuf>,
+    width: Rems,
+    covers: &Entity<crate::reader_images::CoverImages>,
+    cx: &mut App,
+) -> Div {
+    let image = cover.and_then(|path| {
+        crate::reader_images::CoverImages::get(
+            covers,
+            &path,
+            crate::reader_images::Size::Thumbnail(512),
+            cx,
+        )
+    });
     div()
         .relative()
         .flex_shrink_0()
@@ -73,7 +86,7 @@ pub(crate) fn video_cover(cover: Option<PathBuf>, width: Rems) -> Div {
         .items_center()
         .justify_center()
         .child(cover_placeholder(rem(32.)))
-        .children(cover.map(cover_fill))
+        .children(image.map(cover_fill))
 }
 
 pub(crate) fn video_title(id: String, title: impl Into<SharedString>) -> Stateful<Div> {
@@ -1075,7 +1088,14 @@ impl Desktop {
             .import
             .source_candidate_covers
             .get(&candidate.input)
-            .cloned();
+            .and_then(|path| {
+                crate::reader_images::CoverImages::get(
+                    &self.covers,
+                    path,
+                    crate::reader_images::Size::Thumbnail(256),
+                    cx,
+                )
+            });
         let thumbnail = h_flex()
             .relative()
             .size_full()
@@ -1398,7 +1418,7 @@ impl Desktop {
             .then(|| course2md::render::fmt_ts(source.duration));
         let details_open = self.import.show_preview_details;
         let metadata = source_metadata(&source);
-        let cover = video_cover(source.cover.clone(), cover_width(window))
+        let cover = video_cover(source.cover.clone(), cover_width(window), &self.covers, cx)
             .self_start()
             .when_some(duration, |cover, duration| {
                 cover.child(

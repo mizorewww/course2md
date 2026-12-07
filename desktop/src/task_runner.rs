@@ -1017,6 +1017,8 @@ impl Desktop {
 
     /// A note open in the reader that a task has just updated is read again in place.
     fn reload_replaced_note(&mut self, note: &std::path::Path, cx: &mut Context<Self>) {
+        self.covers
+            .update(cx, |covers, cx| covers.invalidate_under(note, cx));
         let shown = self
             .opened(cx)
             .preview

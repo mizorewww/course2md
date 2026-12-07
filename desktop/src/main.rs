@@ -131,6 +131,8 @@ struct Desktop {
     work: Entity<Work>,
     /// The task page, whose cards the workbench and the library also show.
     tasks: Entity<task_ui::TasksPage>,
+    /// Bounded scaled thumbnail cache shared across Library, Home, and Tasks covers.
+    covers: Entity<reader_images::CoverImages>,
     theme_frame_pending: bool,
     library_ui: library_ui::LibraryUi,
     /// The Bilibili and YouTube sign-ins.
@@ -534,7 +536,10 @@ impl Desktop {
         // The library's note rows show what the exports say. The reader is not observed:
         // the shell reads it only on other pages, and draws it as a view of its own.
         subscriptions.push(cx.observe(&exports, |_, _, cx| cx.notify()));
-        let tasks = cx.new(|cx| task_ui::TasksPage::new(records.clone(), work.clone(), cx));
+        let covers = cx.new(|_| reader_images::CoverImages::default());
+        subscriptions.push(cx.observe(&covers, |_, _, cx| cx.notify()));
+        let tasks =
+            cx.new(|cx| task_ui::TasksPage::new(records.clone(), work.clone(), covers.clone(), cx));
         subscriptions.push(cx.subscribe_in(&tasks, window, Self::tasks_event));
         let accounts = cx.new(|cx| account_ui::AccountsView::new(window, cx));
         subscriptions.push(cx.subscribe_in(&accounts, window, Self::accounts_event));
@@ -556,6 +561,7 @@ impl Desktop {
             followed_task: None,
             work,
             tasks,
+            covers,
             theme_frame_pending: false,
             library_ui: library_ui::LibraryUi::new(),
             storage_records: None,

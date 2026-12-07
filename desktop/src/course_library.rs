@@ -38,8 +38,16 @@ const SCROLLBAR_GUTTER: f32 = 16.;
 const ROW_COVER: f32 = 128.;
 const ROW_COVER_SHARE: f32 = 0.28;
 
-/// A 16:9 cover: the image, or a tonal placeholder with `icon`.
-fn cover(image: Option<PathBuf>, icon: SymbolIcon) -> Div {
+/// A 16:9 cover: the downscaled cached image, or a tonal placeholder with `icon`.
+fn cover(
+    image: Option<PathBuf>,
+    icon: SymbolIcon,
+    size: crate::reader_images::Size,
+    covers: &Entity<crate::reader_images::CoverImages>,
+    cx: &mut App,
+) -> Div {
+    let image =
+        image.and_then(|path| crate::reader_images::CoverImages::get(covers, &path, size, cx));
     div()
         .relative()
         .flex()
@@ -68,12 +76,23 @@ fn task_duration(task: &crate::workspace::TaskRecord) -> Option<String> {
 }
 
 /// The cover of a note or task row.
-pub(crate) fn row_cover(image: Option<PathBuf>, icon: SymbolIcon) -> Div {
-    cover(image, icon)
-        .w(rem(ROW_COVER))
-        .max_w(relative(ROW_COVER_SHARE))
-        .flex_shrink_0()
-        .rounded(RADIUS_SMALL)
+pub(crate) fn row_cover(
+    image: Option<PathBuf>,
+    icon: SymbolIcon,
+    covers: &Entity<crate::reader_images::CoverImages>,
+    cx: &mut App,
+) -> Div {
+    cover(
+        image,
+        icon,
+        crate::reader_images::Size::Thumbnail(256),
+        covers,
+        cx,
+    )
+    .w(rem(ROW_COVER))
+    .max_w(relative(ROW_COVER_SHARE))
+    .flex_shrink_0()
+    .rounded(RADIUS_SMALL)
 }
 
 /// One row of a note list: rows share one surface with the page's large corners, and
@@ -1789,12 +1808,18 @@ impl Desktop {
         let scale = TileScale::Compact;
         let commands = self.note_commands(course, index, cx);
         let open = course.clone();
-        let cover = cover(course.thumbnail.clone(), symbols::description())
-            .rounded(RADIUS_LARGE)
-            .children(
-                self.note_status(course, cx)
-                    .map(|status| div().absolute().left(rem(8.)).top(rem(8.)).child(status)),
-            );
+        let cover = cover(
+            course.thumbnail.clone(),
+            symbols::description(),
+            crate::reader_images::Size::Thumbnail(512),
+            &self.covers,
+            cx,
+        )
+        .rounded(RADIUS_LARGE)
+        .children(
+            self.note_status(course, cx)
+                .map(|status| div().absolute().left(rem(8.)).top(rem(8.)).child(status)),
+        );
         let action_inset = (CONTROL_HEIGHT - scale.label_line_height()) / 2.;
         let title_row = h_flex()
             .w_full()
@@ -1922,14 +1947,18 @@ impl Desktop {
                     scale
                         .row()
                         .child(
-                            row_cover(course.thumbnail.clone(), symbols::description()).children(
-                                duration.map(|duration| {
-                                    media_label(("note-duration", index), duration)
-                                        .absolute()
-                                        .right(rem(4.))
-                                        .bottom(rem(4.))
-                                }),
-                            ),
+                            row_cover(
+                                course.thumbnail.clone(),
+                                symbols::description(),
+                                &self.covers,
+                                cx,
+                            )
+                            .children(duration.map(|duration| {
+                                media_label(("note-duration", index), duration)
+                                    .absolute()
+                                    .right(rem(4.))
+                                    .bottom(rem(4.))
+                            })),
                         )
                         .child(
                             v_flex()
@@ -2029,6 +2058,8 @@ impl Desktop {
                                 } else {
                                     symbols::movie()
                                 },
+                                &self.covers,
+                                cx,
                             )
                             .children(task_duration(task).map(
                                 |duration| {
