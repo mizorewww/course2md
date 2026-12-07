@@ -683,7 +683,7 @@ fn clean_single_work_dir(dir: &Path, keep_offline_media: bool) {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if meta.file_type().is_symlink() || !meta.is_dir() || worker_holds(dir) {
         return;
     }
     if keep_offline_media && dir.join("media.mp4").is_file() {
@@ -1836,11 +1836,8 @@ fn validate_record_location(task: &Task, libraries: &[LibraryLocation]) -> Resul
 }
 
 fn worker_holds(work_dir: &Path) -> bool {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(work_dir.join(".task.lock"))
-        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    let lock = work_dir.join(".task.lock");
+    lock.exists() && matches!(c2m_process::runtime::try_lock_file(&lock), Ok(None))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -852,7 +852,7 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
     let parent = note_parent(note)?;
     let swap = swap_dir(note)?;
     if !note.exists() {
-        std::fs::rename(staging, note).context(tr!(
+        crate::fsio::rename_retry(staging, note).context(tr!(
             "无法保存笔记；可稍后重试 / Could not save the note; try again later"
         ))?;
         sync_dir(&swap)?;
@@ -890,20 +890,20 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
         }
         return Err(disk_full(error));
     }
-    if let Err(error) = std::fs::rename(note, &old) {
+    if let Err(error) = crate::fsio::rename_retry(note, &old) {
         let _ = std::fs::remove_file(&live);
         let _ = remove_tree(staging);
         return Err(replace_error(error));
     }
     let placed = fail_point(FailPoint::BetweenRenames).and_then(|()| {
-        std::fs::rename(staging, note).context(tr!(
+        crate::fsio::rename_retry(staging, note).context(tr!(
             "无法保存笔记；原笔记未改动，可稍后重试 / Could not save the note; it is unchanged; try again later"
         ))
     });
     if let Err(error) = placed {
         if !simulated_crash(&error) {
             // Put the old note back; recovery does it later if this fails too.
-            if std::fs::rename(&old, note).is_ok() {
+            if crate::fsio::rename_retry(&old, note).is_ok() {
                 let _ = std::fs::remove_file(&live);
                 let _ = remove_tree(staging);
             }
@@ -917,7 +917,7 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
     // from the record if it fails here. The replaced note is now known to be
     // stale; only a stale copy is ever deleted.
     let stale = unused_name(&swap, &format!("stale-{}", &name["old-".len()..]));
-    let tidied = std::fs::rename(&old, &stale)
+    let tidied = crate::fsio::rename_retry(&old, &stale)
         .and_then(|()| sync_dir(&swap).map_err(std::io::Error::other))
         .and_then(|()| std::fs::remove_file(&live))
         .and_then(|()| sync_dir(&swap).map_err(std::io::Error::other));
@@ -1232,8 +1232,18 @@ fn make_writable(root: &Path) {
         let mut permissions = metadata.permissions();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(permissions.mode() | 0o700);
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // Never chmod a file that is still hard-linked elsewhere (e.g. carried over
+            // into the new note), and only grant execute permission to directories.
+            if metadata.file_type().is_file() && metadata.nlink() > 1 {
+                continue;
+            }
+            let mask = if metadata.file_type().is_dir() {
+                0o700
+            } else {
+                0o200
+            };
+            permissions.set_mode(permissions.mode() | mask);
         }
         #[cfg(not(unix))]
         #[allow(clippy::permissions_set_readonly_false)]
@@ -1275,8 +1285,8 @@ pub fn recover(note_dir: &Path) -> Result<bool> {
         return Ok(true);
     }
     std::fs::create_dir_all(&locks)?;
-    let Ok(_lock) =
-        crate::runtime::lock_file(&locks.join(format!("{}.lock", note_name(note_dir)?)))
+    let Some(_lock) =
+        crate::runtime::try_lock_file(&locks.join(format!("{}.lock", note_name(note_dir)?)))?
     else {
         return Ok(false);
     };
@@ -1354,7 +1364,7 @@ fn clean_swap(note: &Path, swap: &Path) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if ["old-", "stale-", "new-", "displaced"]
+        if ["old-", "stale-", "new-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
         {
@@ -1363,11 +1373,33 @@ fn clean_swap(note: &Path, swap: &Path) {
             } else {
                 let _ = std::fs::remove_file(&path);
             }
+        } else if name.starts_with("displaced") {
+            // Preserve displaced user files; only remove empty directories or ones
+            // containing solely OS folder-metadata files (.DS_Store, Thumbs.db, desktop.ini).
+            if kind.is_dir() && is_ignorable_displaced_dir(&path) {
+                let _ = remove_tree(&path);
+            }
         } else if kind.is_file() && name.starts_with(".tmp") {
             let _ = std::fs::remove_file(&path);
         }
     }
     let _ = std::fs::remove_dir(swap);
+}
+
+fn is_ignorable_displaced_dir(root: &Path) -> bool {
+    let Ok(entries) = walk(root) else {
+        return false;
+    };
+    entries.into_iter().all(|(relative, kind)| match kind {
+        EntryKind::Dir => true,
+        EntryKind::Link => false,
+        EntryKind::File => {
+            let name = relative.rsplit('/').next().unwrap_or(&relative);
+            name == ".DS_Store"
+                || name.eq_ignore_ascii_case("thumbs.db")
+                || name.eq_ignore_ascii_case("desktop.ini")
+        }
+    })
 }
 
 /// A token unique to one publication of a note: the task, the time, this process
@@ -1485,13 +1517,13 @@ fn holds_note(dir: &Path) -> bool {
 fn restore(note: &Path, copy: &Path, swap: &Path) -> Result<()> {
     if note.symlink_metadata().is_ok() {
         let aside = unused_name(swap, "displaced");
-        std::fs::rename(note, &aside)?;
+        crate::fsio::rename_retry(note, &aside)?;
         tracing::warn!(
             "笔记位置上的文件夹不是笔记，已移到 / The folder at the note's place was not a note; moved to {}",
             aside.display()
         );
     }
-    std::fs::rename(copy, note)?;
+    crate::fsio::rename_retry(copy, note)?;
     sync_dir(swap)?;
     sync_dir(&note_parent(note)?)
 }

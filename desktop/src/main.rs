@@ -123,6 +123,8 @@ struct Desktop {
     import: desktop_tasks::import::ImportSession,
     /// `keep_video` setting captured for the currently running task job.
     active_keep_video: bool,
+    /// Work directories whose deletion waits for a live or starting worker to exit.
+    deferred_cleanups: Vec<(String, workspace::ClearedTaskWork)>,
     /// Task ID submitted from Home while the user stays on Home to follow its result.
     followed_task: Option<String>,
     /// The running job, a task's or a model's, and the event loop's deadlines.
@@ -299,7 +301,8 @@ impl Desktop {
         }
         self.message = Some(course2md::tr!("正在保存进度并退出…").into());
         cx.notify();
-        self.work.read(cx).job.is_none() && self.import.preview_workers == 0
+        let work = self.work.read(cx);
+        work.job.is_none() && !work.has_starting() && self.import.preview_workers == 0
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let configuration_directory = course2md::config::config_dir();
@@ -470,6 +473,7 @@ impl Desktop {
             workspace_error,
             import: Default::default(),
             active_keep_video: false,
+            deferred_cleanups: Vec::new(),
             followed_task: None,
             work,
             tasks,
@@ -803,6 +807,7 @@ impl Desktop {
                     self.storage_ui.job_exited();
                     if let Some(id) = task {
                         self.finish_task(&id, success, cancelled, cx);
+                        self.flush_deferred_cleanup(&id);
                         self.refresh_model_diagnostics(cx);
                     } else {
                         self.work.update(cx, |work, _| {
@@ -865,7 +870,7 @@ impl Desktop {
         }
         let work = self.work.read(cx);
         if work.closing {
-            if work.job.is_none() && self.import.preview_workers == 0 {
+            if work.job.is_none() && !work.has_starting() && self.import.preview_workers == 0 {
                 cx.quit();
                 return;
             }

@@ -210,7 +210,10 @@ impl Order {
             root.is_dir(),
             c2m_i18n::tr!("笔记库文件夹暂时无法访问，请重新连接磁盘后再试")
         );
-        let _lock = c2m_process::runtime::lock_file(&root.join(LOCK))?;
+        let _lock = c2m_process::runtime::lock_file_within(
+            &root.join(LOCK),
+            std::time::Duration::from_secs(5),
+        )?;
         let mut order = Self::load(root);
         let before = order.clone();
         change(&mut order);

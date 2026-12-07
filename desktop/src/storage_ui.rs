@@ -209,13 +209,20 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
-            let (link, finished) = crate::spawn_blocking_io(move || {
+            let outcome = crate::spawn_blocking_io(move || {
                 let done = storage::finish_link(&link);
                 (link, done)
             })
-            .await
-            .unwrap_or_else(|| unreachable!("the blocking pool outlives this task"));
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let Some((link, finished)) = outcome else {
+                    this.finish_link(
+                        generation,
+                        Err(anyhow::anyhow!(course2md::tr!("操作意外中断，请重试"))),
+                        cx,
+                    );
+                    return;
+                };
                 let result = finished.and_then(|()| {
                     ensure!(
                         !this.work.read(cx).closing && !cancel.load(Ordering::Relaxed),

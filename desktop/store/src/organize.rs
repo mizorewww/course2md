@@ -86,7 +86,10 @@ fn recover_metadata<T: serde::de::DeserializeOwned + Serialize + Default>(
         c2m_i18n::tr!("笔记库文件夹暂时无法访问，请重新连接磁盘后再试")
     );
     let path = root.join(filename);
-    let _lock = c2m_process::runtime::lock_file(&path.with_extension("lock"))?;
+    let _lock = c2m_process::runtime::lock_file_within(
+        &path.with_extension("lock"),
+        std::time::Duration::from_secs(5),
+    )?;
     let original = std::fs::read(&path).context(c2m_i18n::tr!("无法读取并保留原记录，尚未恢复"))?;
     ensure!(
         serde_json::from_slice::<T>(&original).is_err(),
@@ -149,7 +152,10 @@ pub fn rename_course(root: &Path, course: &Path, name: &str) -> Result<()> {
         c2m_i18n::tr!("这份笔记的位置暂时无法访问")
     );
     let key = relative_key(root, course)?;
-    let _lock = c2m_process::runtime::lock_file(&root.join(".course2md-titles.lock"))?;
+    let _lock = c2m_process::runtime::lock_file_within(
+        &root.join(".course2md-titles.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
     let mut names = title_aliases(root)?;
     names.insert(key, name.to_owned());
     desktop_prefs::store::save(
@@ -208,7 +214,10 @@ fn delete_course_with(
         library.courses.remove(&key);
         Ok(())
     })?;
-    let _lock = c2m_process::runtime::lock_file(&root.join(".course2md-titles.lock"))?;
+    let _lock = c2m_process::runtime::lock_file_within(
+        &root.join(".course2md-titles.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
     let mut names = title_aliases(root)?;
     if names.remove(&key).is_some() {
         desktop_prefs::store::save(
@@ -254,7 +263,10 @@ impl Library {
             root.is_dir(),
             c2m_i18n::tr!("笔记库文件夹暂时无法访问，请重新连接磁盘后再试")
         );
-        let _lock = c2m_process::runtime::lock_file(&root.join(".course2md-library.lock"))?;
+        let _lock = c2m_process::runtime::lock_file_within(
+            &root.join(".course2md-library.lock"),
+            std::time::Duration::from_secs(5),
+        )?;
         let mut library = Self::load(root)?;
         let parents = library.parents.clone();
         change(&mut library)?;

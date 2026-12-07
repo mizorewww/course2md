@@ -2400,3 +2400,54 @@ fn in_place_task_retries_and_fresh_mode_on_shared_work_dir() {
         media_sha
     );
 }
+
+#[test]
+fn reprocessing_refuses_note_updated_by_another_task() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("video.mp4");
+    std::fs::write(&source, b"broken video, readable selected subtitles").unwrap();
+    let mut initial = request(root.path(), &source);
+    initial.task_id = "task-first".into();
+    initial.config.defaults.formats = Some(vec![course2md::config::OutputFormat::Md]);
+    let out1 = run(root.path(), &initial);
+    assert!(out1.status.success(), "{:#?}", events(&out1));
+
+    // A second task updates the same note in place.
+    let mut newer = initial.clone();
+    newer.task_id = "task-second".into();
+    newer.work_dir = root.path().join("work-second");
+    let out2 = run(root.path(), &newer);
+    assert!(out2.status.success(), "{:#?}", events(&out2));
+    let manifest_before = std::fs::read(initial.course_dir.join("manifest.json")).unwrap();
+
+    // A stale reprocess referencing `task-first` must be refused instead of overwriting `task-second`.
+    let mut stale = initial.clone();
+    stale.task_id = "task-stale-repair".into();
+    stale.work_dir = root.path().join("work-stale");
+    stale.operation = course2md::execution::Operation::Reprocess {
+        note_dir: initial.course_dir.clone(),
+        base_task_id: "task-first".into(),
+        components: vec![Component::Exports],
+        prior_work_dir: None,
+    };
+    let out3 = run(root.path(), &stale);
+    assert!(
+        !out3.status.success(),
+        "stale base_task_id should fail: {:#?}",
+        events(&out3)
+    );
+    let observed = events(&out3);
+    assert!(
+        observed.iter().any(|event| {
+            event["type"] == "error"
+                && event["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("其他任务更新") || m.contains("another task"))
+        }),
+        "{observed:#?}"
+    );
+    assert_eq!(
+        std::fs::read(initial.course_dir.join("manifest.json")).unwrap(),
+        manifest_before
+    );
+}

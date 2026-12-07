@@ -14,7 +14,7 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 pub fn now() -> u64 {
-    chrono::Utc::now().timestamp() as u64
+    u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0)
 }
 
 /// Reads a whole record, refusing anything that is not a plain file of a sane size.

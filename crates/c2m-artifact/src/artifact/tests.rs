@@ -1867,3 +1867,29 @@ fn safe_asset_path_under_canonical_rejects_traversal_and_symlink_escapes() {
         );
     }
 }
+
+#[test]
+fn clean_swap_preserves_displaced_user_files_and_clears_junk_dirs() {
+    let library = Library::new();
+    let (swap, before) = between_renames(&library);
+    // Simulate a non-note folder with a user file sitting at `library.note` before recovery.
+    std::fs::create_dir_all(&library.note).unwrap();
+    std::fs::write(library.note.join("user-notes.txt"), b"keep me").unwrap();
+    // And an empty/OS-junk displaced directory already in swap.
+    let junk = swap.join("displaced-2");
+    std::fs::create_dir_all(&junk).unwrap();
+    std::fs::write(junk.join(".DS_Store"), b"mac-junk").unwrap();
+    std::fs::write(junk.join("Thumbs.db"), b"win-junk").unwrap();
+
+    assert!(recover(&library.note).unwrap());
+    assert_eq!(snapshot(&library.note), before);
+    assert!(
+        !junk.exists(),
+        "empty or OS-junk displaced directory should be removed"
+    );
+    let kept = swap.join("displaced").join("user-notes.txt");
+    assert_eq!(
+        std::fs::read(&kept).expect("displaced user file must be preserved"),
+        b"keep me"
+    );
+}

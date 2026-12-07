@@ -250,14 +250,20 @@ pub(crate) async fn run_task(
             (
                 execution::Operation::Reprocess {
                     note_dir,
+                    base_task_id,
                     components,
                     prior_work_dir,
-                    ..
                 },
                 _,
             ) => {
-                task.reprocess(request, note_dir, components, prior_work_dir.as_deref())
-                    .await
+                task.reprocess(
+                    request,
+                    note_dir,
+                    base_task_id,
+                    components,
+                    prior_work_dir.as_deref(),
+                )
+                .await
             }
             (execution::Operation::Generate, Caller::Cli(cli)) => {
                 let Cli {
@@ -639,6 +645,7 @@ impl Task<'_> {
         &self,
         request: &execution::Request,
         base_dir: &Path,
+        base_task_id: &str,
         components: &[execution::Component],
         prior_work: Option<&Path>,
     ) -> Result<()> {
@@ -670,6 +677,12 @@ impl Task<'_> {
         anyhow::ensure!(
             base.source_id == request.source_id && base.course_id == request.course_id,
             tr!("补做任务与原笔记来源不一致 / Reprocessing source does not match the base note")
+        );
+        anyhow::ensure!(
+            base.task_id == base_task_id || base.task_id == request.task_id,
+            tr!(
+                "补做的笔记已被其他任务更新，请重新发起补做 / The note was updated by another task; start a new repair"
+            )
         );
         let has = |component: Component| components.contains(&component);
         let mut document = read_document(base_dir, &base)?;
