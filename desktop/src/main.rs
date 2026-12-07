@@ -1145,8 +1145,8 @@ impl Desktop {
             ReaderEvent::RetryCourse(course) => {
                 self.retry_or_regenerate_course((**course).clone(), workspace::RunMode::Resume, cx);
             }
-            ReaderEvent::OpenSettings(reason) => {
-                self.open_settings_for_message(reason, window, cx);
+            ReaderEvent::OpenSettings(area, reason) => {
+                self.open_settings_for_area(*area, reason, window, cx);
             }
             ReaderEvent::Message(text) => self.message = Some(text.clone()),
             ReaderEvent::RecordError(text) => self.workspace_error = Some(text.clone()),

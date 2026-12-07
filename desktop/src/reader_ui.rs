@@ -169,7 +169,7 @@ pub(crate) enum ReaderEvent {
     /// Retry or resume unfinished work for this note's course in place.
     RetryCourse(Box<Course>),
     /// Open Settings to fix the configuration or service named by this message.
-    OpenSettings(String),
+    OpenSettings(Option<desktop_prefs::SettingsArea>, String),
     /// Positive transient confirmation for the window's snackbar.
     Message(String),
     /// A record the reader writes could not be saved.
@@ -2684,6 +2684,11 @@ impl ReaderPage {
                     .is_some_and(|d| desktop_tasks::run::message_indicates_settings(&d))
             });
             let needs_settings = task_needs_settings || issue_needs_settings || ai_stage_issue;
+            let settings_area = task
+                .as_ref()
+                .and_then(|t| t.error.as_ref())
+                .and_then(|e| e.settings_area)
+                .or_else(|| ai_stage_issue.then_some(desktop_prefs::SettingsArea::Services));
             let settings_hint = task
                 .as_ref()
                 .and_then(|t| t.error.as_ref())
@@ -2694,13 +2699,7 @@ impl ReaderPage {
                         .iter()
                         .find_map(|issue| issue.detail())
                 })
-                .unwrap_or_else(|| {
-                    if ai_stage_issue {
-                        "AI 服务".to_owned()
-                    } else {
-                        String::new()
-                    }
-                });
+                .unwrap_or_default();
 
             let retry_course = preview.course.clone();
             let mut actions = h_flex().w_full().gap(rem(8.)).flex_wrap().child(
@@ -2719,7 +2718,10 @@ impl ReaderPage {
                         .child(course2md::tr!("打开设置"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.save_reading_position(cx);
-                            cx.emit(ReaderEvent::OpenSettings(settings_hint.clone()));
+                            cx.emit(ReaderEvent::OpenSettings(
+                                settings_area,
+                                settings_hint.clone(),
+                            ));
                         })),
                 );
             }

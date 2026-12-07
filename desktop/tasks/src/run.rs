@@ -467,44 +467,185 @@ pub fn classify_preflight_error(error: &anyhow::Error) -> TaskError {
             failed_stages: Vec::new(),
             missing_model: Some((mr.provider, mr.model.clone())),
             needs_settings: false,
+            settings_area: None,
         };
     }
-    let code = ErrorCode::of(error);
+    let settings_area = settings_area_for_error(error);
     let message = format!("{error:#}");
-    let needs_settings = matches!(
-        code,
-        ErrorCode::InvalidConfiguration
-            | ErrorCode::MissingTool
-            | ErrorCode::Authentication
-            | ErrorCode::Model
-            | ErrorCode::Parameters
-    ) || message_indicates_settings(&message);
     TaskError {
         message,
         failed_stages: Vec::new(),
         missing_model: None,
-        needs_settings,
+        needs_settings: settings_area.is_some(),
+        settings_area,
+    }
+}
+
+/// Resolves which Settings category repairs `error`, preferring typed markers (`SettingsError`,
+/// `FailureKind`, `ErrorCode`) before falling back to multi-locale message matching.
+pub fn settings_area_for_error(error: &anyhow::Error) -> Option<desktop_prefs::SettingsArea> {
+    use desktop_prefs::SettingsArea;
+    if let Some(area) = SettingsArea::of_error(error) {
+        return Some(area);
+    }
+    if source::error_requires_login(error) {
+        return Some(SettingsArea::Services);
+    }
+    let message = format!("{error:#}");
+    match ErrorCode::of(error) {
+        ErrorCode::Authentication => Some(SettingsArea::Services),
+        ErrorCode::InvalidConfiguration
+        | ErrorCode::MissingTool
+        | ErrorCode::Model
+        | ErrorCode::Parameters => {
+            Some(settings_area_for_message(&message).unwrap_or(SettingsArea::Generation))
+        }
+        _ => settings_area_for_message(&message),
+    }
+}
+
+/// Multi-locale fallback for legacy persisted error strings or raw engine stderr messages.
+/// Covers Simplified Chinese, English, Traditional Chinese, and Japanese catalog phrases.
+pub fn settings_area_for_message(message: &str) -> Option<desktop_prefs::SettingsArea> {
+    use desktop_prefs::SettingsArea;
+    if source::legacy_login_failure_from_text(message) {
+        return Some(SettingsArea::Services);
+    }
+    let lower = message.to_ascii_lowercase();
+    let is_services = [
+        // Simplified Chinese
+        "设置中还没有可用的",
+        "服务已从设置中删除",
+        "此服务已删除",
+        "服务凭据尚未就绪",
+        "不支持语音识别",
+        "不支持 ai 校对",
+        // Traditional Chinese
+        "設定中還沒有可用的",
+        "服務已從設定中刪除",
+        "此服務已刪除",
+        "服務憑據尚未就緒",
+        "不支援語音辨識",
+        "不支援 ai 校對",
+        // Japanese
+        "利用可能な音声認識サービス",
+        "利用可能な ai サービス",
+        "設定から削除されました",
+        "このサービスは削除されました",
+        "認証情報がまだ準備できていません",
+        "音声認識に対応していません",
+        "ai 校正や要約に対応していません",
+        // English & protocol-level markers
+        "no speech recognition service is available",
+        "no ai service is available",
+        "service used by this task was removed",
+        "this service has been removed",
+        "service credentials are not ready",
+        "does not support speech recognition",
+        "does not support ai proofreading",
+        "api key",
+        "http 401",
+        "http 403",
+        "http 404",
+        "codex",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if is_services {
+        return Some(SettingsArea::Services);
+    }
+    let is_generation = [
+        // Simplified Chinese
+        "需要选择翻译语言",
+        "文字来源设置为仅字幕",
+        // Traditional Chinese
+        "需要選擇翻譯語言",
+        "文字來源設定為僅字幕",
+        // Japanese
+        "翻訳先言語を選択",
+        "テキストの取得元が字幕のみ",
+        // English
+        "choose a translation language",
+        "translation language is required",
+        "subtitles only",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    is_generation.then_some(SettingsArea::Generation)
+}
+
+/// Multi-locale tab classification used when opening Settings from an error string without
+/// a typed [`desktop_prefs::SettingsArea`].
+pub fn settings_area_hint_for_message(message: &str) -> desktop_prefs::SettingsArea {
+    use desktop_prefs::SettingsArea;
+    if let Some(area) = settings_area_for_message(message) {
+        return area;
+    }
+    let lower = message.to_ascii_lowercase();
+    let is_service_or_account = [
+        // zh-Hans
+        "服务",
+        "密钥",
+        "账号",
+        "登录",
+        "鉴权",
+        "授权",
+        "接口",
+        "地址",
+        "凭据",
+        "b站",
+        "b 站",
+        // zh-Hant
+        "服務",
+        "金鑰",
+        "密鑰",
+        "帳號",
+        "登入",
+        "驗證",
+        "授權",
+        "介面",
+        "位址",
+        "憑據",
+        // ja
+        "サービス",
+        "認証",
+        "アカウント",
+        "ログイン",
+        "トークン",
+        "エンドポイント",
+        "資格情報",
+        // en & protocol terms
+        "service",
+        "credential",
+        "account",
+        "login",
+        "sign in",
+        "sign-in",
+        "auth",
+        "token",
+        "endpoint",
+        "cookie",
+        "api",
+        "key",
+        "codex",
+        "chatgpt",
+        "ollama",
+        "bilibili",
+        "youtube",
+        "401",
+        "403",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if is_service_or_account {
+        SettingsArea::Services
+    } else {
+        SettingsArea::Generation
     }
 }
 
 pub fn message_indicates_settings(message: &str) -> bool {
-    source::legacy_login_failure_from_text(message)
-        || [
-            "设置中还没有可用的",
-            "服务已从设置中删除",
-            "此服务已删除",
-            "服务凭据尚未就绪",
-            "不支持语音识别",
-            "不支持 AI 校对",
-            "API Key",
-            "HTTP 401",
-            "HTTP 403",
-            "HTTP 404",
-            "需要选择翻译语言",
-            "Codex",
-        ]
-        .iter()
-        .any(|needle| message.contains(needle))
+    settings_area_for_message(message).is_some()
 }
 
 /// Marks a task `Failed` when preflight failed before a worker process could start.
@@ -532,8 +673,10 @@ pub fn fail_before_start(
     saved
 }
 
-fn outcomes_need_settings(outcomes: &Outcomes) -> bool {
-    [
+fn outcomes_settings_area(outcomes: &Outcomes) -> Option<desktop_prefs::SettingsArea> {
+    use desktop_prefs::SettingsArea;
+    let mut area = None;
+    for outcome in [
         &outcomes.transcript,
         &outcomes.screenshots,
         &outcomes.proofreading,
@@ -543,15 +686,37 @@ fn outcomes_need_settings(outcomes: &Outcomes) -> bool {
     .into_iter()
     .chain(outcomes.exports.values())
     .filter(|outcome| outcome.is_incomplete())
-    .any(|outcome| {
-        matches!(
-            outcome.kind,
-            Some(FailureKind::Authentication | FailureKind::Model | FailureKind::Parameters)
-        ) || outcome
-            .message
-            .as_deref()
-            .is_some_and(message_indicates_settings)
-    })
+    {
+        match outcome.kind {
+            Some(FailureKind::Authentication | FailureKind::Model) => {
+                return Some(SettingsArea::Services);
+            }
+            Some(FailureKind::Parameters) => {
+                area = area.or_else(|| {
+                    Some(
+                        outcome
+                            .message
+                            .as_deref()
+                            .and_then(settings_area_for_message)
+                            .unwrap_or(SettingsArea::Generation),
+                    )
+                });
+            }
+            _ => {
+                if let Some(found) = outcome
+                    .message
+                    .as_deref()
+                    .and_then(settings_area_for_message)
+                {
+                    if found == SettingsArea::Services {
+                        return Some(SettingsArea::Services);
+                    }
+                    area = area.or(Some(found));
+                }
+            }
+        }
+    }
+    area
 }
 
 fn build_partial_failure_message(outcomes: &Outcomes) -> String {
@@ -626,11 +791,13 @@ pub fn record_finish(
         let cleanup = if partial {
             task.status = TaskStatus::Failed;
             task.run_mode = RunMode::Resume;
+            let settings_area = outcomes_settings_area(&outcomes);
             task.error = Some(TaskError {
                 message: build_partial_failure_message(&outcomes),
                 failed_stages,
                 missing_model: None,
-                needs_settings: outcomes_need_settings(&outcomes),
+                needs_settings: settings_area.is_some(),
+                settings_area,
             });
             None
         } else {
@@ -684,28 +851,42 @@ pub fn record_finish(
         None
     };
 
-    let needs_settings = missing_model.is_none()
-        && (matches!(
-            task.events.error_code,
-            Some(
-                ErrorCode::InvalidConfiguration
-                    | ErrorCode::MissingTool
-                    | ErrorCode::Authentication
-                    | ErrorCode::Model
-                    | ErrorCode::Parameters
-            )
-        ) || task.events.blocked.iter().any(|b| {
+    let settings_area = if missing_model.is_some() {
+        None
+    } else if task.events.error_code == Some(ErrorCode::Authentication)
+        || task.events.blocked.iter().any(|b| {
             matches!(
                 b.kind,
-                Some(FailureKind::Authentication | FailureKind::Model | FailureKind::Parameters)
+                Some(FailureKind::Authentication | FailureKind::Model)
             )
-        }) || message_indicates_settings(&raw_message));
+        })
+    {
+        Some(desktop_prefs::SettingsArea::Services)
+    } else if matches!(
+        task.events.error_code,
+        Some(
+            ErrorCode::InvalidConfiguration
+                | ErrorCode::MissingTool
+                | ErrorCode::Model
+                | ErrorCode::Parameters
+        )
+    ) || task
+        .events
+        .blocked
+        .iter()
+        .any(|b| matches!(b.kind, Some(FailureKind::Parameters)))
+    {
+        Some(settings_area_hint_for_message(&raw_message))
+    } else {
+        settings_area_for_message(&raw_message)
+    };
 
     task.error = Some(TaskError {
         message: raw_message,
         failed_stages: Vec::new(),
         missing_model,
-        needs_settings,
+        needs_settings: settings_area.is_some(),
+        settings_area,
     });
 
     Ok((task.clone(), None))
@@ -969,5 +1150,63 @@ mod tests {
         assert!(completed.kept_video);
         let cleanup = cleanup.expect("completed task cleans scratch work_dir");
         assert!(cleanup.keep_offline_media);
+    }
+
+    #[test]
+    fn settings_routing_uses_typed_area_and_handles_all_four_locales() {
+        use desktop_prefs::SettingsArea;
+
+        // Typed SettingsError overrides any text regardless of locale.
+        let typed = desktop_prefs::settings_error(
+            SettingsArea::Services,
+            "localized error text with no keywords",
+        );
+        let classified = classify_preflight_error(&typed);
+        assert!(classified.needs_settings);
+        assert_eq!(classified.settings_area, Some(SettingsArea::Services));
+
+        let issue = crate::import::WorkbenchIssue::from_error(
+            crate::import::WorkbenchIssueKind::Plan,
+            &typed,
+        );
+        assert!(issue.needs_settings);
+        assert_eq!(issue.settings_area, Some(SettingsArea::Services));
+
+        // Legacy/subprocess text fallback works across zh-Hans, en, zh-Hant, and ja.
+        for msg in [
+            "设置中还没有可用的 AI 服务",
+            "No AI service is available in Settings",
+            "設定中還沒有可用的 AI 服務",
+            "設定に利用可能な AI サービスがありません",
+            "Service credentials are not ready",
+            "認証情報がまだ準備できていません",
+        ] {
+            assert!(
+                message_indicates_settings(msg),
+                "missed services msg: {msg}"
+            );
+            assert_eq!(
+                settings_area_hint_for_message(msg),
+                SettingsArea::Services,
+                "wrong tab for: {msg}"
+            );
+        }
+
+        for msg in [
+            "需要选择翻译语言",
+            "Choose a translation language to redo the translation",
+            "需要選擇翻譯語言",
+            "翻訳先言語を選択してください",
+        ] {
+            assert!(
+                message_indicates_settings(msg),
+                "missed generation msg: {msg}"
+            );
+            assert_eq!(
+                settings_area_hint_for_message(msg),
+                SettingsArea::Generation,
+                "wrong tab for: {msg}"
+            );
+        }
     }
 }

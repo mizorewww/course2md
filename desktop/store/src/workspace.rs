@@ -355,6 +355,8 @@ pub struct TaskError {
     pub missing_model: Option<(c2m_config::config::AsrProvider, String)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_settings: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_area: Option<desktop_prefs::SettingsArea>,
 }
 
 impl TaskError {
@@ -1722,6 +1724,7 @@ fn migrate_legacy_task(
             failed_stages: Vec::new(),
             missing_model: None,
             needs_settings,
+            settings_area: needs_settings.then_some(desktop_prefs::SettingsArea::Services),
         }
     });
 
@@ -1962,6 +1965,7 @@ fn apply_disk_facts(task: &mut Task, facts: TaskDiskFacts) {
                     failed_stages: failed,
                     missing_model: None,
                     needs_settings: false,
+                    settings_area: None,
                 });
             } else if let Some(err) = &mut task.error
                 && err.failed_stages.is_empty()

@@ -1135,18 +1135,18 @@ impl Desktop {
             } else {
                 course2md::tr!("这个视频没有字幕，而文字来源设置为仅字幕")
             };
-            return Some(WorkbenchIssue {
-                kind: WorkbenchIssueKind::Subtitle,
-                message: summary.into(),
-                needs_settings: true,
-            });
+            return Some(WorkbenchIssue::with_area(
+                WorkbenchIssueKind::Subtitle,
+                summary,
+                desktop_prefs::SettingsArea::Generation,
+            ));
         }
         if let Some(pref_issue) = self.ordinary_preferences_submit_issue() {
-            return Some(WorkbenchIssue {
-                kind: WorkbenchIssueKind::Plan,
-                message: pref_issue.message,
-                needs_settings: true,
-            });
+            return Some(WorkbenchIssue::with_area(
+                WorkbenchIssueKind::Plan,
+                pref_issue.message,
+                desktop_prefs::SettingsArea::Generation,
+            ));
         }
         if !self.subtitle_attention_required(cx)
             && let Err((issue, false)) = self.cached_preview_plan(cx)
@@ -1167,7 +1167,7 @@ impl Desktop {
             return Some(supporting("import-source-error", issue.message).into_any_element());
         }
         let raw = issue.message.clone();
-        let needs_login = source::legacy_login_failure_from_text(&raw);
+        let needs_login = issue.needs_login || source::legacy_login_failure_from_text(&raw);
         let components_missing = self.environment.as_ref().is_some_and(|environment| {
             !environment.engine
                 || !environment.ffmpeg
@@ -1319,6 +1319,7 @@ impl Desktop {
         }
 
         if issue.needs_settings {
+            let area_for_tab = issue.settings_area;
             let reason_for_tab = raw.clone();
             actions.push(
                 material_button("workbench-open-settings", ButtonVariant::Tonal)
@@ -1326,7 +1327,7 @@ impl Desktop {
                     .child(course2md::tr!("打开设置"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.save_current_draft(cx);
-                        this.open_settings_for_message(&reason_for_tab, window, cx);
+                        this.open_settings_for_area(area_for_tab, &reason_for_tab, window, cx);
                         if let Some((_, focus)) = &mut this.settings_origin {
                             *focus = Some(this.import_submit_focus.clone());
                         }

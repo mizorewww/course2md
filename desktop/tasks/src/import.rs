@@ -178,6 +178,8 @@ pub struct WorkbenchIssue {
     pub kind: WorkbenchIssueKind,
     pub message: String,
     pub needs_settings: bool,
+    pub settings_area: Option<desktop_prefs::SettingsArea>,
+    pub needs_login: bool,
 }
 
 impl WorkbenchIssue {
@@ -186,14 +188,22 @@ impl WorkbenchIssue {
             kind: WorkbenchIssueKind::Input,
             message: message.into(),
             needs_settings: false,
+            settings_area: None,
+            needs_login: false,
         }
     }
 
     pub fn preview(message: impl Into<String>, needs_settings: bool) -> Self {
+        let message = message.into();
+        let settings_area =
+            needs_settings.then(|| crate::run::settings_area_hint_for_message(&message));
+        let needs_login = crate::source::legacy_login_failure_from_text(&message);
         Self {
             kind: WorkbenchIssueKind::Preview,
-            message: message.into(),
+            message,
             needs_settings,
+            settings_area,
+            needs_login,
         }
     }
 
@@ -202,24 +212,50 @@ impl WorkbenchIssue {
             kind: WorkbenchIssueKind::Subtitle,
             message: message.into(),
             needs_settings: false,
+            settings_area: None,
+            needs_login: false,
         }
     }
 
     pub fn plan(message: impl Into<String>, needs_settings: bool) -> Self {
+        let message = message.into();
+        let settings_area =
+            needs_settings.then(|| crate::run::settings_area_hint_for_message(&message));
         Self {
             kind: WorkbenchIssueKind::Plan,
-            message: message.into(),
+            message,
             needs_settings,
+            settings_area,
+            needs_login: false,
+        }
+    }
+
+    pub fn with_area(
+        kind: WorkbenchIssueKind,
+        message: impl Into<String>,
+        area: desktop_prefs::SettingsArea,
+    ) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            needs_settings: true,
+            settings_area: Some(area),
+            needs_login: false,
         }
     }
 
     pub fn from_error(kind: WorkbenchIssueKind, error: &anyhow::Error) -> Self {
         let message = format!("{error:#}");
-        let needs_settings = crate::run::message_indicates_settings(&message);
+        let needs_login = crate::source::error_requires_login(error)
+            || crate::source::legacy_login_failure_from_text(&message);
+        let settings_area = crate::run::settings_area_for_error(error)
+            .or_else(|| needs_login.then_some(desktop_prefs::SettingsArea::Services));
         Self {
             kind,
             message,
-            needs_settings,
+            needs_settings: settings_area.is_some(),
+            settings_area,
+            needs_login,
         }
     }
 }

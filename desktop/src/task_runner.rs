@@ -11,19 +11,15 @@ use desktop_tasks::run;
 use desktop_tasks::task_view::{TaskAction, TaskGroup, task_group, task_status_label};
 use std::collections::HashMap;
 
-pub(crate) fn settings_tab_for_message(message: &str) -> settings_ui::SettingsTab {
-    let lower = message.to_ascii_lowercase();
-    let is_service_or_account = [
-        "服务", "密钥", "账号", "登录", "鉴权", "授权", "接口", "地址", "cookie", "api", "key",
-        "codex", "chatgpt", "ollama", "bilibili", "b站", "b 站", "youtube", "401", "403",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle) || lower.contains(needle));
-    if is_service_or_account {
-        settings_ui::SettingsTab::Services
-    } else {
-        settings_ui::SettingsTab::Generation
+pub(crate) fn settings_tab_for_area(area: desktop_prefs::SettingsArea) -> settings_ui::SettingsTab {
+    match area {
+        desktop_prefs::SettingsArea::Services => settings_ui::SettingsTab::Services,
+        desktop_prefs::SettingsArea::Generation => settings_ui::SettingsTab::Generation,
     }
+}
+
+pub(crate) fn settings_tab_for_message(message: &str) -> settings_ui::SettingsTab {
+    settings_tab_for_area(run::settings_area_hint_for_message(message))
 }
 
 impl Desktop {
@@ -75,14 +71,17 @@ impl Desktop {
             .update(cx, |page, cx| page.set_notice(notice, cx));
     }
 
-    /// Opens Settings on the tab relevant to `message`.
-    pub(crate) fn open_settings_for_message(
+    /// Opens Settings on the typed `area`, falling back to `message` classification.
+    pub(crate) fn open_settings_for_area(
         &mut self,
+        area: Option<desktop_prefs::SettingsArea>,
         message: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = settings_tab_for_message(message);
+        let tab = area
+            .map(settings_tab_for_area)
+            .unwrap_or_else(|| settings_tab_for_message(message));
         if self.page == Page::Settings {
             self.select_settings_tab(tab, window, cx);
         } else {
@@ -326,9 +325,14 @@ impl Desktop {
                 Err(error) => {
                     let message =
                         course2md::tr!("选中的视频尚未加入队列：{}", format!("{error:#}"));
-                    let needs_settings = run::message_indicates_settings(&message);
-                    self.import
-                        .set_issue(WorkbenchIssue::plan(message, needs_settings));
+                    let area = run::settings_area_for_error(&error)
+                        .or_else(|| run::settings_area_for_message(&message));
+                    self.import.set_issue(match area {
+                        Some(area) => {
+                            WorkbenchIssue::with_area(WorkbenchIssueKind::Plan, message, area)
+                        }
+                        None => WorkbenchIssue::plan(message, false),
+                    });
                     cx.notify();
                     return;
                 }
@@ -1297,12 +1301,13 @@ impl Desktop {
             TaskAction::Regenerate => self.retry_task_in_place(&id, RunMode::Fresh, cx),
             TaskAction::PrepareModel => self.prepare_task_model(&task, cx),
             TaskAction::OpenSettings => {
+                let area = task.error.as_ref().and_then(|err| err.settings_area);
                 let reason = task
                     .error
                     .as_ref()
                     .map(|err| err.message.as_str())
                     .unwrap_or_default();
-                self.open_settings_for_message(reason, window, cx);
+                self.open_settings_for_area(area, reason, window, cx);
             }
             TaskAction::Reassociate(library) => {
                 self.begin_library_reassociation(library.clone(), window, cx)

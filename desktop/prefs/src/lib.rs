@@ -14,6 +14,47 @@ pub mod service_test;
 pub mod setup;
 pub mod store;
 
+/// Which Settings category repairs a configuration or service error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsArea {
+    Generation,
+    Services,
+}
+
+impl SettingsArea {
+    /// Reads the typed [`SettingsArea`] attached anywhere in an `anyhow::Error` chain.
+    pub fn of_error(error: &anyhow::Error) -> Option<Self> {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<SettingsError>().map(|err| err.area))
+    }
+}
+
+/// Typed marker error identifying which Settings tab repairs the failure, independent
+/// of the localized message text.
+#[derive(Debug)]
+pub struct SettingsError {
+    pub area: SettingsArea,
+    pub message: String,
+}
+
+impl std::fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SettingsError {}
+
+/// Wraps a user-facing error message with the typed [`SettingsArea`] that fixes it.
+pub fn settings_error(area: SettingsArea, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(SettingsError {
+        area,
+        message: message.into(),
+    })
+}
+
 /// Shown when a blocking worker ends without a result.
 pub fn interrupted() -> &'static str {
     c2m_i18n::tr!("操作意外中断，请重试")

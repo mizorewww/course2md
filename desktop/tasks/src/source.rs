@@ -131,6 +131,11 @@ fn error_kind(error: &anyhow::Error) -> FailureKind {
     FailureKind::Other
 }
 
+/// Returns `true` when `error` carries a typed [`FailureKind::LoginRequired`] cause.
+pub fn error_requires_login(error: &anyhow::Error) -> bool {
+    error_kind(error) == FailureKind::LoginRequired
+}
+
 /// Local sources use a content digest identity; online sources use platform ids.
 pub fn is_local_identity(identity: &str) -> bool {
     identity.starts_with("local:sha256:")
