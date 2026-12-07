@@ -1012,9 +1012,11 @@ fn a_crash_puts_back_the_note_that_was_in_place_not_a_stuck_older_copy() {
     let before = snapshot(&library.note);
     // Make the stuck copy the newest thing in the swap folder, as deleting the
     // rest of it does.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::create_dir(stuck.join("touched")).unwrap();
-    std::fs::remove_dir(stuck.join("touched")).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::open(&stuck)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     crash_at(FailPoint::BetweenRenames);
     let error = library
         .publish(&library.target("note-c"), "Body C", "")
@@ -1055,9 +1057,22 @@ fn only_the_copy_named_live_is_ever_put_back() {
             .is_err()
     );
     // A copy an earlier replacement left, newer than the copy of B.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::create_dir_all(swap.join("old-earlier/frames")).unwrap();
-    std::fs::write(swap.join("old-earlier/manifest.json"), b"{}").unwrap();
+    let earlier = swap.join("old-earlier");
+    std::fs::create_dir_all(earlier.join("frames")).unwrap();
+    let earlier_manifest = earlier.join("manifest.json");
+    std::fs::write(&earlier_manifest, b"{}").unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&earlier_manifest)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    #[cfg(unix)]
+    std::fs::File::open(&earlier)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     assert!(recover(&library.note).unwrap());
     assert_eq!(snapshot(&library.note), before);
     assert!(!swap.exists());
@@ -1433,9 +1448,30 @@ fn record_less_copies_restore_the_newest_valid_note() {
         .unwrap();
     let swap = swap_dir(&library.note).unwrap();
     std::fs::create_dir_all(&swap).unwrap();
+    let older_created = note_manifest(&library.note).unwrap().unwrap().created_at_ms;
     std::fs::rename(&library.note, swap.join("old-Q")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     let newer = another_note(&library, "note-a");
+    // Guarantee strictly newer manifest timestamp + mtime without sleeping.
+    let newer_manifest_path = newer.join("manifest.json");
+    let mut newer_manifest = read_manifest(&newer_manifest_path).unwrap();
+    newer_manifest.created_at_ms = older_created.saturating_add(1_000);
+    std::fs::write(
+        &newer_manifest_path,
+        serde_json::to_vec_pretty(&newer_manifest).unwrap(),
+    )
+    .unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&newer_manifest_path)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    #[cfg(unix)]
+    std::fs::File::open(&newer)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     let expected = snapshot(&newer);
     std::fs::rename(&newer, swap.join("old-P")).unwrap();
     assert!(recover(&library.note).unwrap());
@@ -1816,5 +1852,80 @@ fn repeated_before_deleting_old_errors_never_deadlock_future_publications() {
         std::fs::read_to_string(library.note.join("course.md"))
             .unwrap()
             .contains("Final body")
+    );
+}
+
+#[test]
+fn safe_asset_path_under_canonical_rejects_traversal_and_symlink_escapes() {
+    let root = tempfile::tempdir().unwrap();
+    let note = root.path().join("note");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(note.join("frames")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(note.join("frames/a.jpg"), b"ok").unwrap();
+    std::fs::write(outside.join("secret.txt"), b"no").unwrap();
+
+    let canonical_note = note.canonicalize().unwrap();
+    let mut verified_dirs = std::collections::HashSet::new();
+    assert_eq!(
+        safe_asset_path_under_canonical_cached(&canonical_note, "frames/a.jpg", &mut verified_dirs)
+            .unwrap(),
+        canonical_note.join("frames/a.jpg")
+    );
+    assert!(verified_dirs.contains(Path::new("frames")));
+    assert!(safe_asset_path_under_canonical(&canonical_note, "").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "../outside/secret.txt").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "/etc/passwd").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "frames/missing.jpg").is_err());
+
+    #[cfg(unix)]
+    {
+        // File symlink escaping outside note must be rejected even when parent dir is cached.
+        std::os::unix::fs::symlink(outside.join("secret.txt"), note.join("frames/escape.jpg"))
+            .unwrap();
+        assert!(
+            safe_asset_path_under_canonical_cached(
+                &canonical_note,
+                "frames/escape.jpg",
+                &mut verified_dirs
+            )
+            .is_err()
+        );
+        // Directory symlink escaping outside note must be rejected.
+        std::os::unix::fs::symlink(&outside, note.join("linked")).unwrap();
+        assert!(safe_asset_path_under_canonical(&canonical_note, "linked/secret.txt").is_err());
+        // Symlink staying inside the note remains allowed.
+        std::os::unix::fs::symlink(note.join("frames/a.jpg"), note.join("frames/alias.jpg"))
+            .unwrap();
+        assert_eq!(
+            safe_asset_path_under_canonical(&canonical_note, "frames/alias.jpg").unwrap(),
+            canonical_note.join("frames/a.jpg")
+        );
+    }
+}
+
+#[test]
+fn clean_swap_preserves_displaced_user_files_and_clears_junk_dirs() {
+    let library = Library::new();
+    let (swap, before) = between_renames(&library);
+    // Simulate a non-note folder with a user file sitting at `library.note` before recovery.
+    std::fs::create_dir_all(&library.note).unwrap();
+    std::fs::write(library.note.join("user-notes.txt"), b"keep me").unwrap();
+    // And an empty/OS-junk displaced directory already in swap.
+    let junk = swap.join("displaced-2");
+    std::fs::create_dir_all(&junk).unwrap();
+    std::fs::write(junk.join(".DS_Store"), b"mac-junk").unwrap();
+    std::fs::write(junk.join("Thumbs.db"), b"win-junk").unwrap();
+
+    assert!(recover(&library.note).unwrap());
+    assert_eq!(snapshot(&library.note), before);
+    assert!(
+        !junk.exists(),
+        "empty or OS-junk displaced directory should be removed"
+    );
+    let kept = swap.join("displaced").join("user-notes.txt");
+    assert_eq!(
+        std::fs::read(&kept).expect("displaced user file must be preserved"),
+        b"keep me"
     );
 }

@@ -1457,11 +1457,6 @@ impl<'a> Chat<'a> {
         let s = self.settings;
         let url = crate::provider::endpoint(s);
         let headers = crate::provider::auth_headers(s).map_err(crate::dispatch::Failure::local)?;
-        let former = if self.purpose == Purpose::Proofreading {
-            former_proofreading_bodies(s, identity)
-        } else {
-            Vec::new()
-        };
         // The key and every credential header, as sent and without its scheme.
         let credential = |name: &str| {
             let name = name.to_ascii_lowercase();
@@ -1480,16 +1475,23 @@ impl<'a> Chat<'a> {
             )
             .filter(|secret| !secret.trim().is_empty())
             .collect();
-        self.control.request(
+        self.control.request_with_former(
             &crate::dispatch::RequestSpec {
                 service: "llm",
                 purpose: self.purpose.into(),
                 description,
                 endpoint: &url,
                 identity,
-                former: &former,
+                former: &[],
                 resend: self.resend,
                 secrets: &secrets,
+            },
+            || {
+                if self.purpose == Purpose::Proofreading {
+                    former_proofreading_bodies(s, identity)
+                } else {
+                    Vec::new()
+                }
             },
             || {
                 let mut request = self.agent.post(&url);

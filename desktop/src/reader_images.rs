@@ -9,17 +9,23 @@
 //! the viewer for the original, and the least recently drawn images are
 //! released (bitmap and texture) once the cache exceeds its budget.
 use crate::reader_ui::ReaderPage;
-use gpui::{App, AppContext as _, Context, RenderImage};
+use gpui::{App, AppContext as _, Context, Entity, RenderImage};
 use image::{DynamicImage, imageops::thumbnail};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-/// Decoded bytes kept for thumbnails and originals together.
+/// Decoded bytes kept for thumbnails and originals together in the reader.
 const BUDGET_BYTES: usize = 256 * 1024 * 1024;
+/// Decoded bytes kept for Library, Home, and Task 16:9 covers (e.g. ~110 512px cards
+/// or ~450 256px rows, vs. 800+ MB when decoding raw 1080p frames).
+const COVER_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 /// Decodes running at once, at most this many; the rest wait, newest
 /// request first.
 const MAX_IN_FLIGHT: usize = 4;
@@ -272,6 +278,243 @@ impl ReaderImages {
     }
 }
 
+enum CoverEntry {
+    Queued,
+    Decoding,
+    Ready {
+        image: Arc<RenderImage>,
+        bytes: usize,
+        used_tick: AtomicU64,
+    },
+    Failed,
+}
+
+enum CoverLookup {
+    Ready(Arc<RenderImage>),
+    Pending,
+    SchedulePump,
+}
+
+/// Bounded, off-UI-thread thumbnail cache for Library cards, Task rows, and Home covers.
+///
+/// Cache hits read strictly through `Entity::read` (updating LRU ticks atomically) so
+/// GPUI Fast retained views and virtual list rows are never invalidated during draw.
+/// Misses queue into a mutex and schedule one deferred pump outside the render pass.
+pub(crate) struct CoverImages {
+    entries: HashMap<Key, CoverEntry>,
+    queue: VecDeque<Key>,
+    pending_requests: Mutex<Vec<Key>>,
+    pump_scheduled: AtomicBool,
+    access_tick: AtomicU64,
+    in_flight: usize,
+    bytes: usize,
+    budget_bytes: usize,
+    generation: u64,
+}
+
+impl Default for CoverImages {
+    fn default() -> Self {
+        Self::with_budget(COVER_BUDGET_BYTES)
+    }
+}
+
+impl CoverImages {
+    pub(crate) fn with_budget(budget_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            queue: VecDeque::new(),
+            pending_requests: Mutex::new(Vec::new()),
+            pump_scheduled: AtomicBool::new(false),
+            access_tick: AtomicU64::new(1),
+            in_flight: 0,
+            bytes: 0,
+            budget_bytes,
+            generation: 0,
+        }
+    }
+
+    /// Returns a ready scaled cover without mutating the entity, or queues a deferred
+    /// off-thread decode when missing.
+    pub(crate) fn get(
+        entity: &Entity<Self>,
+        path: &Path,
+        size: Size,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        match entity.read(cx).peek_or_queue(path, size) {
+            CoverLookup::Ready(image) => Some(image),
+            CoverLookup::Pending => None,
+            CoverLookup::SchedulePump => {
+                let entity = entity.clone();
+                cx.defer(move |cx| {
+                    entity.update(cx, |covers, cx| covers.drain_and_pump(cx));
+                });
+                None
+            }
+        }
+    }
+
+    fn peek_or_queue(&self, path: &Path, size: Size) -> CoverLookup {
+        let key = (path.to_path_buf(), size);
+        match self.entries.get(&key) {
+            Some(CoverEntry::Ready {
+                image, used_tick, ..
+            }) => {
+                let tick = self.access_tick.fetch_add(1, Ordering::Relaxed) + 1;
+                used_tick.store(tick, Ordering::Relaxed);
+                CoverLookup::Ready(image.clone())
+            }
+            Some(CoverEntry::Queued | CoverEntry::Decoding | CoverEntry::Failed) => {
+                CoverLookup::Pending
+            }
+            None => {
+                let mut pending = self
+                    .pending_requests
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !pending.contains(&key) {
+                    pending.push(key);
+                }
+                drop(pending);
+                if !self.pump_scheduled.swap(true, Ordering::AcqRel) {
+                    CoverLookup::SchedulePump
+                } else {
+                    CoverLookup::Pending
+                }
+            }
+        }
+    }
+
+    /// Invalidates cached covers inside `dir` (for example after a note is regenerated in place).
+    pub(crate) fn invalidate_under(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let mut released = Vec::new();
+        self.entries.retain(|(path, _), entry| {
+            if !path.starts_with(dir) {
+                return true;
+            }
+            if let CoverEntry::Ready { image, bytes, .. } = entry {
+                self.bytes = self.bytes.saturating_sub(*bytes);
+                released.push(image.clone());
+            }
+            false
+        });
+        self.queue.retain(|(path, _)| !path.starts_with(dir));
+        let freed = !released.is_empty();
+        release(released, cx);
+        if freed {
+            cx.notify();
+        }
+    }
+
+    fn drain_and_pump(&mut self, cx: &mut Context<Self>) {
+        self.pump_scheduled.store(false, Ordering::Release);
+        let requested = {
+            let mut pending = self
+                .pending_requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        for key in requested {
+            if self.entries.contains_key(&key) {
+                continue;
+            }
+            self.entries.insert(key.clone(), CoverEntry::Queued);
+            self.queue.push_back(key);
+        }
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        let slots = std::thread::available_parallelism()
+            .map_or(2, |cores| cores.get() / 2)
+            .clamp(2, MAX_IN_FLIGHT);
+        while self.in_flight < slots {
+            let Some(key) = self.queue.pop_back() else {
+                return;
+            };
+            if !matches!(self.entries.get(&key), Some(CoverEntry::Queued)) {
+                continue;
+            }
+            self.entries.insert(key.clone(), CoverEntry::Decoding);
+            self.in_flight += 1;
+            let generation = self.generation;
+            let decode_task = cx.background_spawn({
+                let (path, size) = key.clone();
+                async move { decode(&path, size) }
+            });
+            cx.spawn(async move |this, cx| {
+                let result = decode_task.await;
+                let _ = this.update(cx, |covers, cx| {
+                    covers.finish(key, generation, result, cx);
+                    covers.pump(cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish(
+        &mut self,
+        key: Key,
+        generation: u64,
+        result: Option<RenderImage>,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if generation != self.generation {
+            return;
+        }
+        let tick = self.access_tick.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = match result {
+            Some(image) => {
+                let bytes = image.as_bytes(0).map_or(0, <[u8]>::len);
+                self.bytes += bytes;
+                CoverEntry::Ready {
+                    image: Arc::new(image),
+                    bytes,
+                    used_tick: AtomicU64::new(tick),
+                }
+            }
+            None => CoverEntry::Failed,
+        };
+        self.entries.insert(key, entry);
+        self.evict(cx);
+        cx.notify();
+    }
+
+    fn evict(&mut self, cx: &mut App) {
+        while self.bytes > self.budget_bytes {
+            let oldest = self
+                .entries
+                .iter()
+                .filter_map(|(key, entry)| match entry {
+                    CoverEntry::Ready { used_tick, .. } => {
+                        Some((key, used_tick.load(Ordering::Relaxed)))
+                    }
+                    _ => None,
+                })
+                .min_by_key(|(_, tick)| *tick)
+                .map(|(key, _)| key.clone());
+            let Some(key) = oldest else {
+                return;
+            };
+            if let Some(CoverEntry::Ready { image, bytes, .. }) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(bytes);
+                release(vec![image], cx);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn ready_count(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| matches!(entry, CoverEntry::Ready { .. }))
+            .count()
+    }
+}
+
 /// Frees decoded images and their GPU textures. `App::drop_image` only
 /// reaches windows in the app's window map, and a window being updated
 /// (the reader's own, whenever it navigates or clears inside a window
@@ -455,6 +698,68 @@ mod tests {
             images.clear(cx);
             assert_eq!(images.ready_count(), 0);
             assert_eq!(images.bytes, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn cover_images_downscale_serve_hits_read_only_and_evict_lru(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path_a = dir.path().join("a.png");
+        let path_b = dir.path().join("b.png");
+        let path_c = dir.path().join("c.png");
+        for path in [&path_a, &path_b, &path_c] {
+            image::RgbaImage::from_pixel(1024, 576, image::Rgba([20, 40, 60, 255]))
+                .save(path)
+                .unwrap();
+        }
+        // Each 256×144 BGRA thumbnail is 147,456 bytes; a 320 KiB budget holds at most 2.
+        let covers = cx.new(|_| CoverImages::with_budget(320 * 1024));
+
+        // First lookup queues decode without blocking; after executor parks, it is Ready & scaled.
+        let first = cx.update(|cx| CoverImages::get(&covers, &path_a, Size::Thumbnail(256), cx));
+        assert!(first.is_none());
+        cx.run_until_parked();
+        let ready_a = cx
+            .update(|cx| CoverImages::get(&covers, &path_a, Size::Thumbnail(256), cx))
+            .expect("cover a should be ready");
+        assert_eq!(ready_a.size(0).width.0, 256);
+        assert_eq!(ready_a.size(0).height.0, 144);
+
+        // Load cover b, then touch cover a read-only so b becomes LRU, then load cover c.
+        assert!(
+            cx.update(|cx| CoverImages::get(&covers, &path_b, Size::Thumbnail(256), cx))
+                .is_none()
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| CoverImages::get(&covers, &path_a, Size::Thumbnail(256), cx))
+                .is_some()
+        );
+        assert!(
+            cx.update(|cx| CoverImages::get(&covers, &path_c, Size::Thumbnail(256), cx))
+                .is_none()
+        );
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let cache = covers.read(cx);
+            assert!(cache.bytes <= 320 * 1024);
+            assert_eq!(cache.ready_count(), 2);
+            assert!(
+                cache
+                    .entries
+                    .contains_key(&(path_a.clone(), Size::Thumbnail(256)))
+            );
+            assert!(
+                cache
+                    .entries
+                    .contains_key(&(path_c.clone(), Size::Thumbnail(256)))
+            );
+            assert!(
+                !cache
+                    .entries
+                    .contains_key(&(path_b.clone(), Size::Thumbnail(256)))
+            );
         });
     }
 }

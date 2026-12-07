@@ -185,6 +185,11 @@ impl Work {
         true
     }
 
+    /// Whether any task start is currently in flight.
+    pub fn has_starting(&self) -> bool {
+        self.starting.is_some()
+    }
+
     /// Whether task `id` holds the start claimed for it.
     pub fn is_starting(&self, id: &str) -> bool {
         self.starting.as_deref() == Some(id)

@@ -4,15 +4,16 @@
 use crate::outcome::FailureKind;
 pub use crate::outcome::{Failure, HttpResponse, NetworkFailure, Repeats};
 use crate::{
-    digest::{digest, json_digest},
+    digest::{JsonField, digest, json_digest_object},
     fsio::atomic_write,
     progress::{BlockReason, Event},
 };
 use anyhow::{Context, Result};
+use c2m_process::runtime::lock_recover;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -168,7 +169,7 @@ fn rejects_response_format(status: u16, value: Option<&Value>) -> bool {
             "unrecognized",
             "not recognized",
             "does not support",
-            crate::tr!("不支持"),
+            "不支持",
         ]
         .iter()
         .any(|term| message.contains(term)))
@@ -230,6 +231,13 @@ enum SeenInRun {
     Attempted,
 }
 
+struct ReceiptIndex {
+    /// Stems already on disk when first scanned (from earlier runs or app versions).
+    initial: HashSet<String>,
+    /// Stems currently known to exist on disk (initial plus receipts saved in this run).
+    present: HashSet<String>,
+}
+
 struct Ledger {
     /// Where receipts are kept, so a later run sees them. A plain CLI request has none:
     /// nothing outlives the call.
@@ -242,6 +250,8 @@ struct Ledger {
     seen_in_run: Mutex<HashMap<String, SeenInRun>>,
     /// The service versions of the receipts on disk when first needed.
     versions: Mutex<Option<std::collections::BTreeSet<String>>>,
+    /// Cached receipt file stems from `requests/`, lazily populated once and updated on save.
+    stems: Mutex<Option<ReceiptIndex>>,
 }
 
 /// How often safe boundaries re-read the task control file.
@@ -460,12 +470,24 @@ impl TaskControl {
         send: impl FnOnce() -> std::result::Result<HttpResponse, NetworkFailure>,
         validate: impl FnOnce(&Value) -> Result<()>,
     ) -> std::result::Result<Reply, Failure> {
+        self.request_with_former(spec, Vec::new, send, validate)
+    }
+
+    /// Like [`Self::request`], evaluating `former` lazily only when prior receipts
+    /// exist on disk and the current identity is not already saved.
+    pub fn request_with_former(
+        &self,
+        spec: &RequestSpec,
+        former: impl FnOnce() -> Vec<Value>,
+        send: impl FnOnce() -> std::result::Result<HttpResponse, NetworkFailure>,
+        validate: impl FnOnce(&Value) -> Result<()>,
+    ) -> std::result::Result<Reply, Failure> {
         match &self.0 {
-            Some(ledger) => ledger.send_described(spec, send, validate),
+            Some(ledger) => ledger.send_described_with_former(spec, former, send, validate),
             // Outside a task there is no durable context, so one in-memory ledger per
             // request classifies the response by the same rules without keeping it.
             None => Ledger::with_receipts(None, None, &BTreeMap::new())
-                .send_described(spec, send, validate),
+                .send_described_with_former(spec, former, send, validate),
         }
     }
 }
@@ -511,6 +533,7 @@ impl Ledger {
             locks: Mutex::new(HashMap::new()),
             seen_in_run: Mutex::new(HashMap::new()),
             versions: Mutex::new(None),
+            stems: Mutex::new(None),
         }
     }
     fn control(&self) -> Result<Control> {
@@ -530,12 +553,37 @@ impl Ledger {
             return Ok(None);
         };
         let path = dir.join(format!("{stable_id}.json"));
-        if !path.exists() {
-            return Ok(None);
-        }
-        serde_json::from_slice(&std::fs::read(&path).map_err(Failure::local)?)
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Failure::local(error)),
+        };
+        serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(Failure::local)
+    }
+    fn with_stems<R>(
+        &self,
+        f: impl FnOnce(&mut ReceiptIndex) -> R,
+    ) -> std::result::Result<R, Failure> {
+        let mut guard = lock_recover(&self.stems);
+        if guard.is_none() {
+            let mut initial = HashSet::new();
+            if let Some(dir) = &self.receipts
+                && dir.is_dir()
+            {
+                for entry in std::fs::read_dir(dir).map_err(Failure::local)? {
+                    let entry = entry.map_err(Failure::local)?;
+                    let name = entry.file_name();
+                    if let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".json")) {
+                        initial.insert(stem.to_owned());
+                    }
+                }
+            }
+            let present = initial.clone();
+            *guard = Some(ReceiptIndex { initial, present });
+        }
+        Ok(f(guard.as_mut().expect("stems initialized")))
     }
     fn block(&self, reason: BlockReason, message: &str) -> Failure {
         let message = message.to_string();
@@ -587,12 +635,16 @@ impl Ledger {
                 &serde_json::to_vec_pretty(receipt).map_err(Failure::local)?,
             )
             .map_err(Failure::local)?;
+            let mut stems = lock_recover(&self.stems);
+            if let Some(index) = stems.as_mut() {
+                index.present.insert(receipt.stable_id.clone());
+            }
         }
         Ok(())
     }
     /// The other service versions this task's saved requests were sent with.
     fn earlier_versions(&self, current: &str) -> std::result::Result<Vec<String>, Failure> {
-        let mut versions = self.versions.lock().map_err(Failure::local)?;
+        let mut versions = lock_recover(&self.versions);
         if versions.is_none() {
             let all = match &self.receipts {
                 Some(dir) => read_receipts(dir).map_err(Failure::local)?,
@@ -612,9 +664,19 @@ impl Ledger {
             .cloned()
             .collect())
     }
+    #[cfg(test)]
     fn send_described(
         &self,
         spec: &RequestSpec,
+        send: impl FnOnce() -> std::result::Result<HttpResponse, NetworkFailure>,
+        validate: impl FnOnce(&Value) -> Result<()>,
+    ) -> std::result::Result<Reply, Failure> {
+        self.send_described_with_former(spec, Vec::new, send, validate)
+    }
+    fn send_described_with_former(
+        &self,
+        spec: &RequestSpec,
+        former_lazy: impl FnOnce() -> Vec<Value>,
         send: impl FnOnce() -> std::result::Result<HttpResponse, NetworkFailure>,
         validate: impl FnOnce(&Value) -> Result<()>,
     ) -> std::result::Result<Reply, Failure> {
@@ -633,44 +695,70 @@ impl Ledger {
             .get(service)
             .cloned()
             .unwrap_or_else(|| snapshot_id(&digest(endpoint.as_bytes())));
-        let id_of = |payload: &Value| {
-            json_digest(&serde_json::json!({"service_version":service_version,"purpose":purpose,"endpoint":endpoint,"payload":payload})).map_err(Failure::local)
+        let id_of = |version: &str, payload: &Value| {
+            json_digest_object(&[
+                ("service_version", JsonField::Str(version)),
+                ("purpose", JsonField::Str(purpose)),
+                ("endpoint", JsonField::Str(endpoint)),
+                ("payload", JsonField::Value(payload)),
+            ])
+            .map_err(Failure::local)
         };
-        let mut stable_id = id_of(identity)?;
-        if self.load(&stable_id)?.is_none() {
+        let mut stable_id = id_of(&service_version, identity)?;
+        let (known_present, has_initial) = self.with_stems(|index| {
+            (
+                index.present.contains(&stable_id),
+                !index.initial.is_empty(),
+            )
+        })?;
+        if !known_present && has_initial {
+            let mut matched = false;
             for payload in former {
-                let id = id_of(payload)?;
-                if self.load(&id)?.is_some() {
+                let id = id_of(&service_version, payload)?;
+                if self.with_stems(|index| index.initial.contains(&id))? {
                     stable_id = id;
+                    matched = true;
                     break;
                 }
             }
-        }
-        // A task runs with the settings current when it starts, so a resumed task
-        // may name another version of its service than the one its finished requests
-        // went to. The same request to the same endpoint was already paid for and
-        // answered: its saved result is used instead of sending it again.
-        if self.load(&stable_id)?.is_none() {
-            for version in self.earlier_versions(&service_version)? {
-                let id = json_digest(&serde_json::json!({"service_version":version,"purpose":purpose,"endpoint":endpoint,"payload":identity})).map_err(Failure::local)?;
-                if self
-                    .load(&id)?
-                    .is_some_and(|receipt| receipt.state == State::Completed)
-                {
-                    stable_id = id;
-                    break;
+            if !matched {
+                for payload in former_lazy() {
+                    let id = id_of(&service_version, &payload)?;
+                    if self.with_stems(|index| index.initial.contains(&id))? {
+                        stable_id = id;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            // A task runs with the settings current when it starts, so a resumed task
+            // may name another version of its service than the one its finished requests
+            // went to. The same request to the same endpoint was already paid for and
+            // answered: its saved result is used instead of sending it again.
+            if !matched {
+                for version in self.earlier_versions(&service_version)? {
+                    let id = id_of(&version, identity)?;
+                    if self.with_stems(|index| index.initial.contains(&id))?
+                        && self
+                            .load(&id)?
+                            .is_some_and(|receipt| receipt.state == State::Completed)
+                    {
+                        stable_id = id;
+                        break;
+                    }
                 }
             }
         }
-        let lock = self
-            .locks
-            .lock()
-            .map_err(Failure::local)?
+        let lock = lock_recover(&self.locks)
             .entry(stable_id.clone())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone();
-        let _lock = lock.lock().map_err(Failure::local)?;
-        let old = self.load(&stable_id)?;
+        let _lock = lock_recover(&lock);
+        let old = if self.with_stems(|index| index.present.contains(&stable_id))? {
+            self.load(&stable_id)?
+        } else {
+            None
+        };
         if let Some(old) = &old
             && old.state == State::Completed
         {
@@ -687,7 +775,7 @@ impl Ledger {
         }
         self.check_intent()?;
         let previous_in_run = {
-            let mut seen = self.seen_in_run.lock().map_err(Failure::local)?;
+            let mut seen = lock_recover(&self.seen_in_run);
             let prev = seen.get(&stable_id).copied();
             let next = match prev {
                 None if old.as_ref().is_some_and(|r| r.repeats) => SeenInRun::ReplayedRepeats,
@@ -1663,7 +1751,7 @@ mod tests {
             .get("llm")
             .cloned()
             .unwrap_or_else(|| snapshot_id(&digest(b"https://example.test")));
-        json_digest(&serde_json::json!({"service_version":version,"purpose":"proofreading","endpoint":"https://example.test","payload":payload})).unwrap()
+        crate::digest::json_digest(&serde_json::json!({"service_version":version,"purpose":"proofreading","endpoint":"https://example.test","payload":payload})).unwrap()
     }
 
     #[test]

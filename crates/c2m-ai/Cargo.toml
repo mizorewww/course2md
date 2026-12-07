@@ -27,6 +27,7 @@ tokio.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 c2m-test-http = { path = "../c2m-test-http" }

@@ -250,14 +250,20 @@ pub(crate) async fn run_task(
             (
                 execution::Operation::Reprocess {
                     note_dir,
+                    base_task_id,
                     components,
                     prior_work_dir,
-                    ..
                 },
                 _,
             ) => {
-                task.reprocess(request, note_dir, components, prior_work_dir.as_deref())
-                    .await
+                task.reprocess(
+                    request,
+                    note_dir,
+                    base_task_id,
+                    components,
+                    prior_work_dir.as_deref(),
+                )
+                .await
             }
             (execution::Operation::Generate, Caller::Cli(cli)) => {
                 let Cli {
@@ -639,6 +645,7 @@ impl Task<'_> {
         &self,
         request: &execution::Request,
         base_dir: &Path,
+        base_task_id: &str,
         components: &[execution::Component],
         prior_work: Option<&Path>,
     ) -> Result<()> {
@@ -670,6 +677,12 @@ impl Task<'_> {
         anyhow::ensure!(
             base.source_id == request.source_id && base.course_id == request.course_id,
             tr!("补做任务与原笔记来源不一致 / Reprocessing source does not match the base note")
+        );
+        anyhow::ensure!(
+            base.task_id == base_task_id || base.task_id == request.task_id,
+            tr!(
+                "补做的笔记已被其他任务更新，请重新发起补做 / The note was updated by another task; start a new repair"
+            )
         );
         let has = |component: Component| components.contains(&component);
         let mut document = read_document(base_dir, &base)?;
@@ -1076,11 +1089,12 @@ impl Task<'_> {
                 job.dir.join("media.sha256"),
             );
             blocking(move || {
-                if verified_file(&prior.join("media.mp4"), &prior.join("media.sha256"))? {
-                    std::fs::copy(prior.join("media.mp4"), &media)?;
-                    save_file_digest(&media, &marker)?;
-                }
-                Ok(())
+                copy_verified_file(
+                    &prior.join("media.mp4"),
+                    &prior.join("media.sha256"),
+                    &media,
+                    &marker,
+                )
             })
             .await?;
         }
@@ -1299,18 +1313,20 @@ impl Task<'_> {
         job.control.check()?;
         let frames = scene::run(self.cfg, media, job).await?;
         let files = {
-            let (out_dir, images) = (
+            let (out_dir, images, control) = (
                 job.dir.clone(),
                 frames.iter().map(|f| f.image.clone()).collect::<Vec<_>>(),
+                job.control.clone(),
             );
             blocking(move || {
-                images
-                    .into_iter()
-                    .map(|image| {
-                        let path = artifact::safe_asset_path(&out_dir, &image)?;
-                        Ok((image, execution::file_digest(&path)?))
-                    })
-                    .collect::<Result<Vec<_>>>()
+                if images.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let canonical_out = out_dir.canonicalize()?;
+                crate::pool::map_pool(images, FRAME_DIGEST_LANES, &control, |image| {
+                    let path = artifact::safe_asset_path_under_canonical(&canonical_out, &image)?;
+                    Ok((image, execution::file_digest(&path)?))
+                })
             })
             .await?
         };
@@ -1486,6 +1502,33 @@ fn save_file_digest(path: &Path, marker: &Path) -> Result<()> {
     crate::fsio::atomic_write(marker, execution::file_digest(path)?.as_bytes())
 }
 
+/// Copies `source` to `dest` in a single pass while verifying its SHA-256 against
+/// `source_marker` and writing `dest_marker`, avoiding reading `source` twice.
+fn copy_verified_file(
+    source: &Path,
+    source_marker: &Path,
+    dest: &Path,
+    dest_marker: &Path,
+) -> Result<()> {
+    if !source.is_file() || !source_marker.is_file() {
+        return Ok(());
+    }
+    let expected = std::fs::read_to_string(source_marker)?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let actual = crate::digest::copy_and_digest(source, &mut tmp)?;
+    if actual != expected {
+        return Ok(());
+    }
+    tmp.persist(dest)?;
+    crate::fsio::atomic_write(dest_marker, actual.as_bytes())?;
+    Ok(())
+}
+
 /// A completed download has a durable content marker. Preserve unverifiable files
 /// separately before the caller downloads again, so recovery never consumes a partial
 /// download or destroys the old bytes while trying to repair it.
@@ -1618,12 +1661,15 @@ fn outcome_from_report(report: &crate::llm::PolishReport) -> Outcome {
 /// Screenshot checkpoints are verified by full-content digests, in parallel so
 /// resuming a large cache is not a serial wait.
 fn verified_cache_files(out_dir: &Path, files: &[(String, String)], control: &TaskControl) -> bool {
+    let Ok(canonical_out) = out_dir.canonicalize() else {
+        return false;
+    };
     crate::pool::map_pool(
         files.iter().collect(),
         FRAME_DIGEST_LANES,
         control,
         |(path, digest)| {
-            let actual = artifact::safe_asset_path(out_dir, path)
+            let actual = artifact::safe_asset_path_under_canonical(&canonical_out, path)
                 .and_then(|p| execution::file_digest(&p))?;
             anyhow::ensure!(actual == *digest, "digest mismatch");
             Ok(())

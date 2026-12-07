@@ -321,27 +321,111 @@ fn lock_note(note_dir: &Path) -> Result<crate::runtime::FileLock> {
     )
 }
 
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Validates that `relative` stays within an already-canonicalized `canonical_root`
+/// and returns the canonical path to the existing asset.
+///
+/// Fast-paths ordinary non-symlink paths via `symlink_metadata()` on each component
+/// prefix (avoiding `O(depth)` `canonicalize()` syscalls) and falls back to full
+/// `canonicalize()` + `starts_with(canonical_root)` whenever any symlink or Windows
+/// reparse point is encountered.
+pub fn safe_asset_path_under_canonical(canonical_root: &Path, relative: &str) -> Result<PathBuf> {
+    let mut verified_dirs = std::collections::HashSet::new();
+    safe_asset_path_under_canonical_cached(canonical_root, relative, &mut verified_dirs)
+}
+
+/// Like [`safe_asset_path_under_canonical`], reusing a caller-owned set of already
+/// verified non-symlink relative parent directories across a batch of assets under the
+/// same `canonical_root` (for example, all `frames/*.jpg` in one note).
+pub fn safe_asset_path_under_canonical_cached<'a>(
+    canonical_root: &Path,
+    relative: &'a str,
+    verified_dirs: &mut std::collections::HashSet<&'a Path>,
+) -> Result<PathBuf> {
+    let path = Path::new(relative);
+    anyhow::ensure!(
+        !relative.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_))),
+        tr!("笔记包含无效资源路径 / Invalid note asset path")
+    );
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent
+        && verified_dirs.contains(parent)
+    {
+        let full = canonical_root.join(path);
+        let meta = std::fs::symlink_metadata(&full)?;
+        if !is_symlink_or_reparse(&meta) {
+            return Ok(full);
+        }
+        let canonical = full.canonicalize()?;
+        anyhow::ensure!(
+            canonical.starts_with(canonical_root),
+            tr!("资源位置超出此笔记 / Asset escapes note directory")
+        );
+        return Ok(canonical);
+    }
+    let mut cur = canonical_root.to_path_buf();
+    let mut has_symlink = false;
+    let mut components = path.components().peekable();
+    let mut dir_has_symlink = false;
+    while let Some(component) = components.next() {
+        cur.push(component);
+        let meta = std::fs::symlink_metadata(&cur)?;
+        if is_symlink_or_reparse(&meta) {
+            has_symlink = true;
+            if components.peek().is_some() {
+                dir_has_symlink = true;
+            }
+            break;
+        }
+    }
+    if !dir_has_symlink
+        && let Some(parent) = parent
+        && !has_symlink
+    {
+        verified_dirs.insert(parent);
+    }
+    if has_symlink {
+        let full = canonical_root.join(path);
+        let canonical = full.canonicalize()?;
+        anyhow::ensure!(
+            canonical.starts_with(canonical_root),
+            tr!("资源位置超出此笔记 / Asset escapes note directory")
+        );
+        return Ok(canonical);
+    }
+    Ok(cur)
+}
+
 pub fn safe_asset_path(root: &Path, relative: &str) -> Result<PathBuf> {
     let path = Path::new(relative);
     anyhow::ensure!(
         !relative.is_empty() && path.components().all(|c| matches!(c, Component::Normal(_))),
         tr!("笔记包含无效资源路径 / Invalid note asset path")
     );
-    let full = root.join(path);
-    let canonical = full.canonicalize()?;
-    anyhow::ensure!(
-        canonical.starts_with(root.canonicalize()?),
-        tr!("资源位置超出此笔记 / Asset escapes note directory")
-    );
-    Ok(full)
+    let canonical_root = root.canonicalize()?;
+    safe_asset_path_under_canonical(&canonical_root, relative)?;
+    Ok(root.join(path))
 }
 
-fn verified_digest(path: &Path) -> Result<String> {
+fn verified_digest_canonical(canonical_path: &Path) -> Result<String> {
     use std::sync::{Mutex, OnceLock};
     use std::time::UNIX_EPOCH;
     type Cache = std::collections::HashMap<PathBuf, (u64, u128, String)>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let metadata = std::fs::metadata(path)?;
+    let metadata = std::fs::metadata(canonical_path)?;
     let modified = metadata
         .modified()?
         .duration_since(UNIX_EPOCH)
@@ -350,20 +434,22 @@ fn verified_digest(path: &Path) -> Result<String> {
     // One entry per file a long-running desktop process has verified; the
     // library can be large, so the cache is dropped once it reaches this size.
     const MAX_ENTRIES: usize = 16_384;
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let cache = CACHE.get_or_init(Default::default);
     if let Some((_, _, digest)) = crate::runtime::lock_recover(cache)
-        .get(&key)
+        .get(canonical_path)
         .filter(|(len, stamp, _)| *len == metadata.len() && *stamp == modified)
     {
         return Ok(digest.clone());
     }
-    let digest = file_digest(path)?;
+    let digest = file_digest(canonical_path)?;
     let mut cache = crate::runtime::lock_recover(cache);
     if cache.len() >= MAX_ENTRIES {
         cache.clear();
     }
-    cache.insert(key, (metadata.len(), modified, digest.clone()));
+    cache.insert(
+        canonical_path.to_path_buf(),
+        (metadata.len(), modified, digest.clone()),
+    );
     Ok(digest)
 }
 
@@ -372,34 +458,62 @@ pub fn validate_note(dir: &Path, manifest: &Manifest) -> Result<()> {
     validate_note_in_task(dir, manifest, &TaskControl::default())
 }
 
-/// Verifies the files a note is read and repaired from: its document, metadata,
-/// transcript and screenshots. Its Markdown and exports are presentation files a
-/// person may edit; an edit leaves the note intact.
-pub fn validate_note_in_task(dir: &Path, manifest: &Manifest, control: &TaskControl) -> Result<()> {
+/// Verifies a note whose `document.json` has already been read and parsed by the caller,
+/// avoiding a redundant parse of `document.json` on the reader open path.
+pub fn validate_note_with_document(
+    dir: &Path,
+    manifest: &Manifest,
+    document: &Document,
+) -> Result<()> {
+    let canonical_dir = dir.canonicalize()?;
+    validate_note_assets_in_task(&canonical_dir, manifest, &TaskControl::default())?;
+    safe_asset_path_under_canonical(&canonical_dir, &manifest.document)?;
+    anyhow::ensure!(
+        has_readable_body(&document.sections),
+        tr!("笔记没有可读正文 / Note has no readable body")
+    );
+    Ok(())
+}
+
+fn validate_note_assets_in_task(
+    canonical_dir: &Path,
+    manifest: &Manifest,
+    control: &TaskControl,
+) -> Result<()> {
     let required: Vec<&Asset> = manifest
         .assets
         .iter()
         .filter(|asset| !asset.path.starts_with("exports/") && asset.path != manifest.markdown)
         .collect();
     parallel_map(&required, control, |asset| {
-        let path = safe_asset_path(dir, &asset.path)?;
+        let path = safe_asset_path_under_canonical(canonical_dir, &asset.path)?;
         anyhow::ensure!(
             std::fs::metadata(&path)?.len() == asset.bytes
-                && verified_digest(&path)? == asset.sha256,
+                && verified_digest_canonical(&path)? == asset.sha256,
             "笔记文件已更改或损坏：{} / Note asset changed",
             asset.path
         );
         Ok(())
     })?;
-    let body: Document =
-        serde_json::from_slice(&std::fs::read(safe_asset_path(dir, &manifest.document)?)?)?;
+    let mut verified_dirs = std::collections::HashSet::new();
+    for frame in &manifest.frames {
+        safe_asset_path_under_canonical_cached(canonical_dir, &frame.image, &mut verified_dirs)?;
+    }
+    Ok(())
+}
+
+/// Verifies the files a note is read and repaired from: its document, metadata,
+/// transcript and screenshots. Its Markdown and exports are presentation files a
+/// person may edit; an edit leaves the note intact.
+pub fn validate_note_in_task(dir: &Path, manifest: &Manifest, control: &TaskControl) -> Result<()> {
+    let canonical_dir = dir.canonicalize()?;
+    validate_note_assets_in_task(&canonical_dir, manifest, control)?;
+    let doc_path = safe_asset_path_under_canonical(&canonical_dir, &manifest.document)?;
+    let body: Document = serde_json::from_slice(&std::fs::read(doc_path)?)?;
     anyhow::ensure!(
         has_readable_body(&body.sections),
         tr!("笔记没有可读正文 / Note has no readable body")
     );
-    for frame in &manifest.frames {
-        safe_asset_path(dir, &frame.image)?;
-    }
     Ok(())
 }
 
@@ -513,11 +627,14 @@ pub fn publish(
             let dest = staging.join(image.as_str());
             std::fs::create_dir_all(dest.parent().unwrap())?;
         }
-        parallel_map(&images, control, |image| {
-            let source = safe_asset_path(work_dir, image.as_str())?;
-            std::fs::copy(source, staging.join(image.as_str()))?;
-            Ok(())
-        })?;
+        if !images.is_empty() {
+            let canonical_work = work_dir.canonicalize()?;
+            parallel_map(&images, control, |image| {
+                let source = safe_asset_path_under_canonical(&canonical_work, image.as_str())?;
+                std::fs::copy(source, staging.join(image.as_str()))?;
+                Ok(())
+            })?;
+        }
         let document = Document {
             schema: 1,
             meta: meta.clone(),
@@ -542,20 +659,42 @@ pub fn publish(
             )?;
         }
         let mut outputs = Vec::new();
-        for format in formats {
-            let name = crate::portable::file_name(*format);
-            let path = staging.join("exports").join(name);
-            match crate::portable::write_document(&staging, &document, *format, &path) {
-                Ok(_) => {
-                    outputs.push(format!("exports/{name}"));
-                    outcomes
-                        .exports
-                        .insert(format.to_string(), Outcome::succeeded());
+        let mut precomputed_digests: HashMap<String, (u64, String)> = HashMap::new();
+        if !formats.is_empty() {
+            let portable_images =
+                crate::portable::load_images_parallel(&staging, &document, control);
+            if let Ok(images) = &portable_images {
+                for (path, asset) in images {
+                    precomputed_digests.insert(
+                        path.clone(),
+                        (asset.bytes.len() as u64, asset.sha256.clone()),
+                    );
                 }
-                Err(error) => {
-                    outcomes
-                        .exports
-                        .insert(format.to_string(), Outcome::from_error(&error));
+            }
+            for format in formats {
+                let name = crate::portable::file_name(*format);
+                let path = staging.join("exports").join(name);
+                match &portable_images {
+                    Ok(images) => match crate::portable::write_document_with_images(
+                        &document, images, *format, &path,
+                    ) {
+                        Ok(_) => {
+                            outputs.push(format!("exports/{name}"));
+                            outcomes
+                                .exports
+                                .insert(format.to_string(), Outcome::succeeded());
+                        }
+                        Err(error) => {
+                            outcomes
+                                .exports
+                                .insert(format.to_string(), Outcome::from_error(&error));
+                        }
+                    },
+                    Err(error) => {
+                        outcomes
+                            .exports
+                            .insert(format.to_string(), Outcome::from_error(error));
+                    }
                 }
             }
         }
@@ -571,10 +710,17 @@ pub fn publish(
         paths.extend(outputs.iter().cloned());
         paths.sort();
         paths.dedup();
-        // 逐文件 fsync + SHA-256 并行，结果按 paths 顺序写回
+        // 逐文件 fsync + SHA-256 并行，结果按 paths 顺序写回（已为导出算过摘要的截图直接复用）
         let assets = parallel_map(&paths, control, |path| {
             let full = staging.join(path);
             sync_file(&full).with_context(|| tr!("无法同步笔记文件：{}", path))?;
+            if let Some((bytes, sha256)) = precomputed_digests.get(path) {
+                return Ok(Asset {
+                    bytes: *bytes,
+                    sha256: sha256.clone(),
+                    path: path.clone(),
+                });
+            }
             Ok(Asset {
                 bytes: std::fs::metadata(&full)?.len(),
                 sha256: file_digest(&full)?,
@@ -705,7 +851,7 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
     let parent = note_parent(note)?;
     let swap = swap_dir(note)?;
     if !note.exists() {
-        std::fs::rename(staging, note).context(tr!(
+        crate::fsio::rename_retry(staging, note).context(tr!(
             "无法保存笔记；可稍后重试 / Could not save the note; try again later"
         ))?;
         sync_dir(&swap)?;
@@ -743,20 +889,20 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
         }
         return Err(disk_full(error));
     }
-    if let Err(error) = std::fs::rename(note, &old) {
+    if let Err(error) = crate::fsio::rename_retry(note, &old) {
         let _ = std::fs::remove_file(&live);
         let _ = remove_tree(staging);
         return Err(replace_error(error));
     }
     let placed = fail_point(FailPoint::BetweenRenames).and_then(|()| {
-        std::fs::rename(staging, note).context(tr!(
+        crate::fsio::rename_retry(staging, note).context(tr!(
             "无法保存笔记；原笔记未改动，可稍后重试 / Could not save the note; it is unchanged; try again later"
         ))
     });
     if let Err(error) = placed {
         if !simulated_crash(&error) {
             // Put the old note back; recovery does it later if this fails too.
-            if std::fs::rename(&old, note).is_ok() {
+            if crate::fsio::rename_retry(&old, note).is_ok() {
                 let _ = std::fs::remove_file(&live);
                 let _ = remove_tree(staging);
             }
@@ -770,7 +916,7 @@ fn swap_in(note: &Path, staging: &Path, label: &str, publication: &str) -> Resul
     // from the record if it fails here. The replaced note is now known to be
     // stale; only a stale copy is ever deleted.
     let stale = unused_name(&swap, &format!("stale-{}", &name["old-".len()..]));
-    let tidied = std::fs::rename(&old, &stale)
+    let tidied = crate::fsio::rename_retry(&old, &stale)
         .and_then(|()| sync_dir(&swap).map_err(std::io::Error::other))
         .and_then(|()| std::fs::remove_file(&live))
         .and_then(|()| sync_dir(&swap).map_err(std::io::Error::other));
@@ -1085,8 +1231,18 @@ fn make_writable(root: &Path) {
         let mut permissions = metadata.permissions();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(permissions.mode() | 0o700);
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            // Never chmod a file that is still hard-linked elsewhere (e.g. carried over
+            // into the new note), and only grant execute permission to directories.
+            if metadata.file_type().is_file() && metadata.nlink() > 1 {
+                continue;
+            }
+            let mask = if metadata.file_type().is_dir() {
+                0o700
+            } else {
+                0o200
+            };
+            permissions.set_mode(permissions.mode() | mask);
         }
         #[cfg(not(unix))]
         #[allow(clippy::permissions_set_readonly_false)]
@@ -1128,8 +1284,8 @@ pub fn recover(note_dir: &Path) -> Result<bool> {
         return Ok(true);
     }
     std::fs::create_dir_all(&locks)?;
-    let Ok(_lock) =
-        crate::runtime::lock_file(&locks.join(format!("{}.lock", note_name(note_dir)?)))
+    let Some(_lock) =
+        crate::runtime::try_lock_file(&locks.join(format!("{}.lock", note_name(note_dir)?)))?
     else {
         return Ok(false);
     };
@@ -1207,7 +1363,7 @@ fn clean_swap(note: &Path, swap: &Path) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if ["old-", "stale-", "new-", "displaced"]
+        if ["old-", "stale-", "new-"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
         {
@@ -1216,11 +1372,33 @@ fn clean_swap(note: &Path, swap: &Path) {
             } else {
                 let _ = std::fs::remove_file(&path);
             }
+        } else if name.starts_with("displaced") {
+            // Preserve displaced user files; only remove empty directories or ones
+            // containing solely OS folder-metadata files (.DS_Store, Thumbs.db, desktop.ini).
+            if kind.is_dir() && is_ignorable_displaced_dir(&path) {
+                let _ = remove_tree(&path);
+            }
         } else if kind.is_file() && name.starts_with(".tmp") {
             let _ = std::fs::remove_file(&path);
         }
     }
     let _ = std::fs::remove_dir(swap);
+}
+
+fn is_ignorable_displaced_dir(root: &Path) -> bool {
+    let Ok(entries) = walk(root) else {
+        return false;
+    };
+    entries.into_iter().all(|(relative, kind)| match kind {
+        EntryKind::Dir => true,
+        EntryKind::Link => false,
+        EntryKind::File => {
+            let name = relative.rsplit('/').next().unwrap_or(&relative);
+            name == ".DS_Store"
+                || name.eq_ignore_ascii_case("thumbs.db")
+                || name.eq_ignore_ascii_case("desktop.ini")
+        }
+    })
 }
 
 /// A token unique to one publication of a note: the task, the time, this process
@@ -1338,13 +1516,13 @@ fn holds_note(dir: &Path) -> bool {
 fn restore(note: &Path, copy: &Path, swap: &Path) -> Result<()> {
     if note.symlink_metadata().is_ok() {
         let aside = unused_name(swap, "displaced");
-        std::fs::rename(note, &aside)?;
+        crate::fsio::rename_retry(note, &aside)?;
         tracing::warn!(
             "笔记位置上的文件夹不是笔记，已移到 / The folder at the note's place was not a note; moved to {}",
             aside.display()
         );
     }
-    std::fs::rename(copy, note)?;
+    crate::fsio::rename_retry(copy, note)?;
     sync_dir(swap)?;
     sync_dir(&note_parent(note)?)
 }

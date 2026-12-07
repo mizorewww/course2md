@@ -14,7 +14,7 @@ use crate::preferences::{
     ServiceDraft, ServiceProtocol, ServicePurpose, ServiceVersion,
 };
 use crate::service_test::{self, TestKind};
-use crate::{ConversionOptions, Desktop, Page, symbols, ui};
+use crate::{ConversionOptions, Desktop, Page, RecordsExt as _, symbols, ui};
 use crate::{
     course_library::CommandsButton,
     folder_tree::{Command, command_context_menu, with_context_menu},
@@ -1779,22 +1779,17 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(course2md::tr!("添加笔记库位置").into()),
-        });
+        let pick = crate::pick_single_path(true, course2md::tr!("添加笔记库位置"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match prompt.await {
-                Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
-                Ok(Ok(None)) => None,
-                Ok(Err(error)) => {
+            let path = match pick.await {
+                crate::PathPick::Selected(path) => Some(path),
+                crate::PathPick::Cancelled => None,
+                crate::PathPick::Failed(error) => {
                     let message = course2md::tr!("无法选择文件夹：{}", format!("{error:#}"));
                     let _ = this.update(cx, |this, cx| this.storage_location_failed(message, cx));
                     None
                 }
-                Err(error) => {
+                crate::PathPick::Interrupted(error) => {
                     let message = course2md::tr!("无法打开文件选择器：{}", error);
                     let _ = this.update(cx, |this, cx| this.storage_location_failed(message, cx));
                     None

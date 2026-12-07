@@ -760,12 +760,7 @@ impl Desktop {
                 )
                 .modal(open)
                 .dismiss_on_scrim(false)
-                .on_dismiss({
-                    let desktop = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = desktop.update(cx, |this, cx| this.close_name_dialog(cx));
-                    }
-                })
+                .on_dismiss(crate::weak_dismiss(cx, Self::close_name_dialog))
                 .into_any_element(),
         )
     }
@@ -847,12 +842,10 @@ impl Desktop {
                     }
                 }))
         });
+        let rows: Vec<_> = rows.collect();
         let scroll = &self.library_ui.move_scroll;
         Some(
-            MaterialDialog::new("move-dialog")
-                .width(crate::ui::DIALOG_WIDTH_ROOMY)
-                .container(ColorRole::SURFACE)
-                .headline(course2md::tr!("移动到"))
+            self.move_dialog_frame(dialog, cx)
                 .track_body_scroll(scroll)
                 .content(
                     div()
@@ -860,23 +853,25 @@ impl Desktop {
                         .w_full()
                         // On the title's and the actions' margins.
                         .px(rem(24.))
-                        .child(segmented_list(rows.collect::<Vec<_>>()))
+                        .child(segmented_list(rows))
                         .child(Scrollbar::vertical(scroll)),
                 )
-                .action(
-                    material_button("move-cancel", ButtonVariant::Text)
-                        .child(course2md::tr!("取消"))
-                        .on_click(cx.listener(|this, _, _, cx| this.close_move_dialog(cx))),
-                )
-                .modal(dialog.open)
-                .on_dismiss({
-                    let desktop = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = desktop.update(cx, |this, cx| this.close_move_dialog(cx));
-                    }
-                })
                 .into_any_element(),
         )
+    }
+
+    fn move_dialog_frame(&self, dialog: &MoveDialog, cx: &mut Context<Self>) -> MaterialDialog {
+        MaterialDialog::new("move-dialog")
+            .width(crate::ui::DIALOG_WIDTH_ROOMY)
+            .container(ColorRole::SURFACE)
+            .headline(course2md::tr!("移动到"))
+            .action(
+                material_button("move-cancel", ButtonVariant::Text)
+                    .child(course2md::tr!("取消"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_move_dialog(cx))),
+            )
+            .modal(dialog.open)
+            .on_dismiss(crate::weak_dismiss(cx, Self::close_move_dialog))
     }
 
     /// The move dialog when the library has no other folder: what that means, and a
@@ -891,16 +886,8 @@ impl Desktop {
             }
         };
         let (root, moving) = (dialog.root.clone(), dialog.moving.clone());
-        MaterialDialog::new("move-dialog")
-            .width(crate::ui::DIALOG_WIDTH_ROOMY)
-            .container(ColorRole::SURFACE)
-            .headline(course2md::tr!("移动到"))
+        self.move_dialog_frame(dialog, cx)
             .supporting_text(text)
-            .action(
-                material_button("move-cancel", ButtonVariant::Text)
-                    .child(course2md::tr!("取消"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_move_dialog(cx))),
-            )
             .action(
                 material_button("move-new-folder", ButtonVariant::Filled)
                     .icon(symbols::create_new_folder())
@@ -918,13 +905,6 @@ impl Desktop {
                         );
                     })),
             )
-            .modal(dialog.open)
-            .on_dismiss({
-                let desktop = cx.weak_entity();
-                move |_, cx| {
-                    let _ = desktop.update(cx, |this, cx| this.close_move_dialog(cx));
-                }
-            })
             .into_any_element()
     }
 

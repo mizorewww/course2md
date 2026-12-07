@@ -417,12 +417,7 @@ impl Desktop {
             .action(save)
             .dismiss_on_scrim(false)
             .modal(open)
-            .on_dismiss({
-                let this = cx.weak_entity();
-                move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_service_editor(cx));
-                }
-            })
+            .on_dismiss(crate::weak_dismiss(cx, Self::close_service_editor))
             .into_any_element()
     }
 

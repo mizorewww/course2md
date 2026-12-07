@@ -2050,6 +2050,7 @@ course2md 正从磁盘映像运行，还没有安装。请先退出 course2md，
 此笔记需要更新版本的软件 / This note needs a newer version of course2md	此笔记需要更新版本的软件	This note needs a newer version of course2md	此筆記需要更新版本的軟體	このノートには新しいバージョンの course2md が必要です
 工作目录不能位于笔记文件夹内 / The work directory must be outside the note folder	工作目录不能位于笔记文件夹内	The work directory must be outside the note folder	工作目錄不能位於筆記資料夾內	作業ディレクトリはノートのフォルダの外に置く必要があります
 补做的笔记与任务不一致 / The repaired note does not match the task	补做的笔记与任务不一致	The repaired note does not match the task	補做的筆記與任務不一致	やり直すノートがタスクと一致しません
+补做的笔记已被其他任务更新，请重新发起补做 / The note was updated by another task; start a new repair	补做的笔记已被其他任务更新，请重新发起补做	The note was updated by another task; start a new repair	補做的筆記已被其他任務更新，請重新發起補做	ノートは別のタスクによって更新されました。新しくやり直しを開始してください
 笔记位置无效 / Invalid note location	笔记位置无效	Invalid note location	筆記位置無效	ノートの場所が無効です
 无法保存笔记；可稍后重试 / Could not save the note; try again later	无法保存笔记；可稍后重试	Could not save the note; try again later	無法儲存筆記；可稍後重試	ノートを保存できませんでした。後でもう一度お試しください
 笔记正被其他程序使用，暂时无法替换；原笔记未改动，关闭后重试即可 / The note is in use by another program; it is unchanged; close it and try again	笔记正被其他程序使用，暂时无法替换；原笔记未改动，关闭后重试即可	The note is in use by another program; it is unchanged; close it and try again	筆記正被其他程式使用，暫時無法取代；原筆記未變動，關閉後重試即可	ノートは別のプログラムで使用中のため置き換えられません。ノートは変更されていません。閉じてからもう一度お試しください
@@ -2177,3 +2178,7 @@ POST {base_url}/chat/completions（千问语音识别 qwen3-asr-flash，如阿�
 缺少原视频信息文件 meta.json	缺少原视频信息文件 meta.json	Missing source video metadata file meta.json	缺少原影片資訊檔案 meta.json	元の動画情報ファイル meta.json がありません
 缺少原视频链接或文件路径，请从主页重新导入	缺少原视频链接或文件路径，请从主页重新导入	Missing source video link or file path; import it again from Home	缺少原影片連結或檔案路徑，請從主頁重新匯入	元の動画のリンクまたはファイルパスがありません。ホームから再度読み込んでください
 重试读取	重试读取	Retry reading	重試讀取	再読み込み
+模型下载已停止 / Model download stopped	模型下载已停止	Model download stopped	模型下載已停止	モデルのダウンロードを停止しました
+补做翻译需要选择翻译语言 / Choose a translation language to redo the translation	补做翻译需要选择翻译语言	Choose a translation language to redo the translation	補做翻譯需要選擇翻譯語言	翻訳をやり直すには翻訳先の言語を選択してください
+截图已停止 / Slide extraction stopped	截图已停止	Slide extraction stopped	截圖已停止	スライドの抽出を停止しました
+翻译文字 / Translating transcript	翻译文字	Translating transcript	翻譯文字	文字起こしを翻訳中

@@ -40,15 +40,17 @@ private func loadWav(_ path: String) throws -> [Float] {
 private let lastErrorKey = "dev.course2md.apple-asr.last-error"
 
 private func setErr(_ message: String) {
-    Thread.current.threadDictionary[lastErrorKey] = message as NSString
+    var bytes = Array(message.utf8)
+    bytes.append(0)
+    let buffer = NSMutableData(bytes: bytes, length: bytes.count)
+    Thread.current.threadDictionary[lastErrorKey] = buffer
 }
 
 /// 本线程最近一次错误的可读描述（指针在本线程下次 setErr 前有效）。
 @_cdecl("c2m_last_error")
 public func c2mLastError() -> UnsafePointer<CChar> {
-    if let message = Thread.current.threadDictionary[lastErrorKey] as? NSString,
-       let text = message.utf8String {
-        return text
+    if let buffer = Thread.current.threadDictionary[lastErrorKey] as? NSMutableData {
+        return buffer.bytes.assumingMemoryBound(to: CChar.self)
     }
     // A string literal's storage is static and NUL-terminated.
     let fallback: StaticString = "unknown error"

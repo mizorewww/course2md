@@ -919,6 +919,7 @@ mod tests {
             failed_stages: Vec::new(),
             missing_model: Some((AsrProvider::Cpu, "qwen3-0.6b".into())),
             needs_settings: false,
+            settings_area: None,
         });
         let actions = task_actions(&model_task, TaskSurface::Card, &facts);
         assert!(actions.contains(&TaskAction::PrepareModel));
@@ -936,6 +937,7 @@ mod tests {
             failed_stages: vec![Component::Summary],
             missing_model: None,
             needs_settings: true,
+            settings_area: Some(desktop_prefs::SettingsArea::Services),
         });
         let card_actions = task_actions(&settings_task, TaskSurface::Card, &facts);
         assert!(card_actions.contains(&TaskAction::Retry));

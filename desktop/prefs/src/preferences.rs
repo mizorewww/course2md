@@ -1472,23 +1472,40 @@ impl Store {
 
     pub fn check_dispatch(&self, reference: &str) -> Result<&ServiceVersion> {
         if self.is_blocked(PreferenceGroup::Services) {
-            bail!(c2m_i18n::tr!("服务记录暂时不可用，已保留原文件"));
+            return Err(crate::settings_error(
+                crate::SettingsArea::Services,
+                c2m_i18n::tr!("服务记录暂时不可用，已保留原文件"),
+            ));
         }
-        let version = self
-            .version(reference)
-            .ok_or_else(|| anyhow!(c2m_i18n::tr!("任务使用的服务已从设置中删除")))?;
+        let version = self.version(reference).ok_or_else(|| {
+            crate::settings_error(
+                crate::SettingsArea::Services,
+                c2m_i18n::tr!("任务使用的服务已从设置中删除"),
+            )
+        })?;
         // Single stat of the marker: the match keeps the two error classes
         // ("retired" vs "cannot confirm"), and the in-memory stopped map is
         // checked above, so is_service_retired's second stat is not repeated.
         if self.services.stopped.contains_key(&version.service_id) {
-            bail!(c2m_i18n::tr!("此服务已删除，尚未发送新的请求"));
+            return Err(crate::settings_error(
+                crate::SettingsArea::Services,
+                c2m_i18n::tr!("此服务已删除，尚未发送新的请求"),
+            ));
         }
         match std::fs::metadata(self.retired_marker(&version.service_id)) {
-            Ok(_) => bail!(c2m_i18n::tr!("此服务已删除，尚未发送新的请求")),
+            Ok(_) => {
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("此服务已删除，尚未发送新的请求"),
+                ));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => bail!(c2m_i18n::tr!(
-                "暂时无法确认此服务是否已删除，尚未发送新的请求"
-            )),
+            Err(_) => {
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("暂时无法确认此服务是否已删除，尚未发送新的请求"),
+                ));
+            }
         }
         Ok(version)
     }
@@ -1522,17 +1539,24 @@ impl Store {
             if verify_dispatch {
                 return self.check_dispatch(id);
             }
-            ensure!(
-                !self.is_blocked(PreferenceGroup::Services),
-                c2m_i18n::tr!("服务记录暂时不可用，已保留原文件")
-            );
-            let version = self
-                .version(id)
-                .context(c2m_i18n::tr!("任务使用的服务已从设置中删除"))?;
-            ensure!(
-                !self.services.stopped.contains_key(&version.service_id),
-                c2m_i18n::tr!("此服务已删除，尚未发送新的请求")
-            );
+            if self.is_blocked(PreferenceGroup::Services) {
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("服务记录暂时不可用，已保留原文件"),
+                ));
+            }
+            let version = self.version(id).ok_or_else(|| {
+                crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("任务使用的服务已从设置中删除"),
+                )
+            })?;
+            if self.services.stopped.contains_key(&version.service_id) {
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("此服务已删除，尚未发送新的请求"),
+                ));
+            }
             Ok(version)
         };
         let mut config = base.clone();
@@ -1541,13 +1565,18 @@ impl Store {
         if base.defaults.provider == Some(AsrProvider::Api)
             && base.defaults.transcript_source != Some(TranscriptSource::Subtitle)
         {
-            let id = required
-                .asr
-                .as_deref()
-                .ok_or_else(|| anyhow!(c2m_i18n::tr!("设置中还没有可用的语音识别服务")))?;
+            let id = required.asr.as_deref().ok_or_else(|| {
+                crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("设置中还没有可用的语音识别服务"),
+                )
+            })?;
             let version = check(id)?;
             if version.config.protocol.purpose() != ServicePurpose::Speech {
-                bail!(c2m_i18n::tr!("所选服务不支持语音识别"));
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("所选服务不支持语音识别"),
+                ));
             }
             config.asr_api.base_url = version.config.endpoint.clone();
             config.asr_api.model = version.config.model.clone();
@@ -1558,13 +1587,18 @@ impl Store {
             };
         }
         if base.llm.uses_service() {
-            let id = required
-                .llm
-                .as_deref()
-                .ok_or_else(|| anyhow!(c2m_i18n::tr!("设置中还没有可用的 AI 服务")))?;
+            let id = required.llm.as_deref().ok_or_else(|| {
+                crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("设置中还没有可用的 AI 服务"),
+                )
+            })?;
             let version = check(id)?;
             if version.config.protocol.purpose() != ServicePurpose::Ai {
-                bail!(c2m_i18n::tr!("所选服务不支持 AI 校对或摘要"));
+                return Err(crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("所选服务不支持 AI 校对或摘要"),
+                ));
             }
             config.llm.provider = version.config.protocol.llm_provider();
             // Codex 方言端点固定（provider::endpoint 忽略 base_url）；按 CLI 约定留空
@@ -1611,13 +1645,19 @@ impl Store {
                 // config_for_refs above already ran check_dispatch for exactly
                 // these required ids; same synchronous call chain, so reuse the
                 // validated lookup instead of statting the marker a second time.
-                let version = self
-                    .version(&id)
-                    .context(c2m_i18n::tr!("任务使用的服务已从设置中删除"))?;
+                let version = self.version(&id).ok_or_else(|| {
+                    crate::settings_error(
+                        crate::SettingsArea::Services,
+                        c2m_i18n::tr!("任务使用的服务已从设置中删除"),
+                    )
+                })?;
                 if let Some(reference) = &version.config.credential {
-                    let secret = secrets.get(reference).cloned().context(c2m_i18n::tr!(
-                        "服务凭据尚未就绪，请重新打开服务设置保存一次"
-                    ))?;
+                    let secret = secrets.get(reference).cloned().ok_or_else(|| {
+                        crate::settings_error(
+                            crate::SettingsArea::Services,
+                            c2m_i18n::tr!("服务凭据尚未就绪，请重新打开服务设置保存一次"),
+                        )
+                    })?;
                     if is_asr {
                         config.0.asr_api.api_key = secret;
                     } else {

@@ -51,7 +51,9 @@ jobs:
 
   fix:
     needs: triage
-    if: needs.triage.outputs.action == 'fix'
+    if: >-
+      needs.triage.outputs.action == 'fix' &&
+      (needs.triage.outputs.head_repo == '' || needs.triage.outputs.head_repo == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
@@ -64,9 +66,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.HEAD_REPO }}
-          # A pull request at exactly the commit the maintainer approved (ci_heal.py checks).
+          # Same-repository branch or pull request commit verified by ci_heal.py.
           ref: ${{ needs.triage.outputs.sha || env.BRANCH }}
-          allow-unsafe-pr-checkout: ${{ needs.triage.outputs.pr != '' }}
           fetch-depth: 0
           persist-credentials: false
       - id: start
@@ -75,8 +76,6 @@ jobs:
         id: claude
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # An adopted fork pull request, at the commit the maintainer approved.
-          allow_fork_prs: ${{ needs.triage.outputs.pr != '' }}
           # The fix works on this repository's code and CI logs; keep its transcript in the log.
           show_full_output: true
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -126,7 +125,7 @@ jobs:
           target=$BRANCH
           [ -n "$PR" ] || [ "$BRANCH" != main ] || target="ci-fix/$RUN_ID"
           # Bypass the read-only credentials the Claude action configured for this checkout.
-          git -c credential.helper= -c http.https://github.com/.extraheader= \
+          git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= -c http.https://github.com/.extraheader= \
             push -q "https://x-access-token:$GH_TOKEN@github.com/$HEAD_REPO.git" "HEAD:refs/heads/$target"
           if [ -n "$PR" ]; then
             # The maintainer vouches for the fix too, so pr-merge.yml merges it once CI passes.

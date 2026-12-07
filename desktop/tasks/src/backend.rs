@@ -128,7 +128,7 @@ impl Job {
         Self::spawn_input(
             resolve_cli()?,
             vec!["run-task".into()],
-            Some(serde_json::to_vec(request)?),
+            Some(zeroize::Zeroizing::new(serde_json::to_vec(request)?)),
             Redactions::for_request(request),
             Some(EventLog::open(
                 &request
@@ -141,7 +141,7 @@ impl Job {
     fn spawn_input(
         bin: PathBuf,
         args: Vec<String>,
-        input: Option<Vec<u8>>,
+        input: Option<zeroize::Zeroizing<Vec<u8>>>,
         redactions: Redactions,
         log: Option<EventLog>,
         wake: smol::channel::Sender<()>,
@@ -223,15 +223,15 @@ impl Job {
                 let _ = wake.try_send(());
             }
         });
-        if let (Some(mut bytes), Some(mut pipe)) = (input, stdin) {
+        if let (Some(bytes), Some(mut pipe)) = (input, stdin) {
             let tx = tx.clone();
             thread::spawn(move || {
                 let sent = pipe.write_all(&bytes);
                 drop(pipe);
-                use zeroize::Zeroize;
-                bytes.zeroize();
-                if let Err(error) = sent {
-                    // The engine closed its input early; its own exit reports why.
+                drop(bytes);
+                if let Err(error) = sent
+                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                {
                     let _ = tx.send(Event::error(c2m_i18n::tr!("传递任务参数失败：{}", error)));
                     let _ = wake.try_send(());
                 }
@@ -771,7 +771,7 @@ mod tests {
         let job = Job::spawn_input(
             "/bin/cat".into(),
             vec![],
-            Some(input),
+            Some(input.into()),
             Redactions(vec![]),
             None,
             wake,

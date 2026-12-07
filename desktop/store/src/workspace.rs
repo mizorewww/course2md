@@ -355,6 +355,8 @@ pub struct TaskError {
     pub missing_model: Option<(c2m_config::config::AsrProvider, String)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_settings: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_area: Option<desktop_prefs::SettingsArea>,
 }
 
 impl TaskError {
@@ -683,7 +685,7 @@ fn clean_single_work_dir(dir: &Path, keep_offline_media: bool) {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if meta.file_type().is_symlink() || !meta.is_dir() || worker_holds(dir) {
         return;
     }
     if keep_offline_media && dir.join("media.mp4").is_file() {
@@ -1238,6 +1240,9 @@ impl State {
     }
 
     /// Normalizes process-owned `Running` states after a restart.
+    /// Interrupted `Running` tasks recover to `Paused` (matching `stop_session` and backup
+    /// recovery) so a prior-run `State::Sending` paid request is never silently auto-resent
+    /// without explicit user resume; `Queued` tasks remain queued.
     pub fn recover(&mut self) {
         let roots: BTreeMap<_, _> = self
             .libraries
@@ -1255,7 +1260,7 @@ impl State {
                 }
             }
             if task.status == TaskStatus::Running {
-                task.status = TaskStatus::Queued;
+                task.status = TaskStatus::Paused;
                 task.updated = now();
             }
         }
@@ -1719,6 +1724,7 @@ fn migrate_legacy_task(
             failed_stages: Vec::new(),
             missing_model: None,
             needs_settings,
+            settings_area: needs_settings.then_some(desktop_prefs::SettingsArea::Services),
         }
     });
 
@@ -1836,11 +1842,8 @@ fn validate_record_location(task: &Task, libraries: &[LibraryLocation]) -> Resul
 }
 
 fn worker_holds(work_dir: &Path) -> bool {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(work_dir.join(".task.lock"))
-        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    let lock = work_dir.join(".task.lock");
+    lock.exists() && matches!(c2m_process::runtime::try_lock_file(&lock), Ok(None))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1962,6 +1965,7 @@ fn apply_disk_facts(task: &mut Task, facts: TaskDiskFacts) {
                     failed_stages: failed,
                     missing_model: None,
                     needs_settings: false,
+                    settings_area: None,
                 });
             } else if let Some(err) = &mut task.error
                 && err.failed_stages.is_empty()
@@ -2004,19 +2008,188 @@ fn hydrate_draft_subtitles(state: &mut State, record: &Path) {
     }
 }
 
-fn write_record(path: &Path, previous: &State, next: &State) -> Result<()> {
-    let subtitle = |state: &State| {
-        state
-            .draft()
-            .and_then(|draft| draft.source.as_ref())
-            .and_then(|source| source.selected_subtitle.clone())
-    };
-    if let Some(selected) = subtitle(next).filter(|selected| !selected.events.is_empty())
-        && (subtitle(previous).as_ref() != Some(&selected) || !draft_subtitle_path(path).exists())
-    {
-        c2m_core::fsio::atomic_write(&draft_subtitle_path(path), &serde_json::to_vec(&selected)?)?;
+fn write_serialized_record(
+    path: &Path,
+    state_bytes: &[u8],
+    subtitle_bytes: Option<&[u8]>,
+) -> Result<()> {
+    if let Some(subtitle) = subtitle_bytes {
+        c2m_core::fsio::atomic_write(&draft_subtitle_path(path), subtitle)?;
     }
-    desktop_prefs::store::save(path, &serde_json::to_vec(next)?)
+    desktop_prefs::store::save(path, state_bytes)
+}
+
+fn draft_subtitle(state: &State) -> Option<&c2m_source::subtitle::CachedSubtitle> {
+    state
+        .draft()
+        .and_then(|draft| draft.source.as_ref())
+        .and_then(|source| source.selected_subtitle.as_ref())
+}
+
+fn serialize_record(
+    path: &Path,
+    previous: &State,
+    next: &State,
+    check_subtitle_exists: bool,
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let subtitle_bytes = if let Some(selected) =
+        draft_subtitle(next).filter(|selected| !selected.events.is_empty())
+        && (draft_subtitle(previous) != Some(selected)
+            || (check_subtitle_exists && !draft_subtitle_path(path).exists()))
+    {
+        Some(serde_json::to_vec(selected)?)
+    } else {
+        None
+    };
+    let state_bytes = serde_json::to_vec(next)?;
+    Ok((state_bytes, subtitle_bytes))
+}
+
+fn write_record(path: &Path, previous: &State, next: &State) -> Result<()> {
+    let (state_bytes, subtitle_bytes) = serialize_record(path, previous, next, true)?;
+    write_serialized_record(path, &state_bytes, subtitle_bytes.as_deref())
+}
+
+struct PendingWrite {
+    seq: u64,
+    path: PathBuf,
+    state_bytes: Vec<u8>,
+    subtitle_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct WriterState {
+    next_seq: u64,
+    flushed_seq: u64,
+    in_flight_seq: u64,
+    pending: Option<PendingWrite>,
+    last_error: Option<String>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct WriterShared {
+    state: std::sync::Mutex<WriterState>,
+    cv: std::sync::Condvar,
+}
+
+/// Ordered, coalescing single-worker background persistence queue for high-frequency
+/// UI updates (draft typing, reading positions, task selection).
+/// Lazily spawns its OS thread on the first async write, coalesces queued snapshots while
+/// a disk flush is in flight, and drains cleanly before synchronous writes or on `Drop`.
+#[derive(Default)]
+struct WorkspaceWriter {
+    shared: std::sync::Arc<WriterShared>,
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl WorkspaceWriter {
+    fn ensure_worker(&self) {
+        let mut slot = c2m_process::runtime::lock_recover(&self.worker);
+        if slot.is_some() {
+            return;
+        }
+        let shared = self.shared.clone();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("workspace-writer".into())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let mut state = c2m_process::runtime::lock_recover(&shared.state);
+                        loop {
+                            if let Some(pending) = state.pending.take() {
+                                state.in_flight_seq = pending.seq;
+                                break pending;
+                            }
+                            if state.closed {
+                                return;
+                            }
+                            state = shared
+                                .cv
+                                .wait(state)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        }
+                    };
+                    let outcome = write_serialized_record(
+                        &job.path,
+                        &job.state_bytes,
+                        job.subtitle_bytes.as_deref(),
+                    );
+                    let mut state = c2m_process::runtime::lock_recover(&shared.state);
+                    state.flushed_seq = state.flushed_seq.max(job.seq);
+                    state.in_flight_seq = 0;
+                    match outcome {
+                        Ok(()) => {
+                            if state.pending.is_none() {
+                                state.last_error = None;
+                            }
+                        }
+                        Err(error) => {
+                            state.last_error = Some(format!("{error:#}"));
+                        }
+                    }
+                    shared.cv.notify_all();
+                }
+            })
+        {
+            *slot = Some(handle);
+        }
+    }
+
+    fn enqueue(&self, path: PathBuf, state_bytes: Vec<u8>, subtitle_bytes: Option<Vec<u8>>) {
+        self.ensure_worker();
+        let mut state = c2m_process::runtime::lock_recover(&self.shared.state);
+        state.next_seq = state.next_seq.wrapping_add(1);
+        let seq = state.next_seq;
+        // Preserve any unsaved subtitle bytes from a coalesced earlier snapshot.
+        let merged_subtitle = subtitle_bytes.or_else(|| {
+            state
+                .pending
+                .as_mut()
+                .and_then(|previous| previous.subtitle_bytes.take())
+        });
+        state.pending = Some(PendingWrite {
+            seq,
+            path,
+            state_bytes,
+            subtitle_bytes: merged_subtitle,
+        });
+        self.shared.cv.notify_all();
+    }
+
+    fn take_error(&self) -> Option<String> {
+        c2m_process::runtime::lock_recover(&self.shared.state)
+            .last_error
+            .take()
+    }
+
+    fn flush(&self) -> Result<()> {
+        let mut state = c2m_process::runtime::lock_recover(&self.shared.state);
+        while state.pending.is_some() || state.in_flight_seq != 0 {
+            state = self
+                .shared
+                .cv
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        if let Some(error) = state.last_error.take() {
+            bail!("{error}");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WorkspaceWriter {
+    fn drop(&mut self) {
+        {
+            let mut state = c2m_process::runtime::lock_recover(&self.shared.state);
+            state.closed = true;
+            self.shared.cv.notify_all();
+        }
+        if let Some(handle) = c2m_process::runtime::lock_recover(&self.worker).take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 pub struct Workspace {
@@ -2027,6 +2200,7 @@ pub struct Workspace {
     checking: bool,
     migration_due: BTreeSet<String>,
     migrated: Option<MigrationOutcome>,
+    writer: WorkspaceWriter,
 }
 
 impl Workspace {
@@ -2042,6 +2216,7 @@ impl Workspace {
             checking: false,
             migration_due,
             migrated: None,
+            writer: WorkspaceWriter::default(),
         }
     }
 
@@ -2409,13 +2584,54 @@ impl Workspace {
             }
         }
         next.revision = next.revision.wrapping_add(1);
+        let _ = self.writer.flush();
         write_record(&self.path, &self.state, &next)?;
         self.state = next;
         Ok(result)
     }
 
+    /// Applies `edit` in memory immediately and flushes the serialized workspace snapshot on
+    /// the ordered coalescing background writer so UI frames do not block on `fsync`.
+    pub fn transaction_async<T>(
+        &mut self,
+        edit: impl FnOnce(&mut State) -> Result<T>,
+    ) -> Result<T> {
+        let mut next = self.state.clone();
+        let result = edit(&mut next)?;
+        for task in &mut next.tasks {
+            if task.status == TaskStatus::Completed {
+                task.trim_finished_logs();
+            }
+        }
+        next.revision = next.revision.wrapping_add(1);
+        let (state_bytes, subtitle_bytes) =
+            serialize_record(&self.path, &self.state, &next, false)?;
+        self.state = next;
+        self.writer
+            .enqueue(self.path.clone(), state_bytes, subtitle_bytes);
+        Ok(result)
+    }
+
     pub fn commit(&self) -> Result<()> {
+        let _ = self.writer.flush();
         desktop_prefs::store::save(&self.path, &serde_json::to_vec(&self.state)?)
+    }
+
+    /// Serializes current state and enqueues a background disk commit without blocking UI frames.
+    pub fn commit_async(&self) -> Result<()> {
+        let state_bytes = serde_json::to_vec(&self.state)?;
+        self.writer.enqueue(self.path.clone(), state_bytes, None);
+        Ok(())
+    }
+
+    /// Returns and clears the most recent background persistence failure, if any.
+    pub fn take_async_error(&self) -> Option<String> {
+        self.writer.take_error()
+    }
+
+    /// Blocks until every queued background write has finished on disk.
+    pub fn flush(&self) -> Result<()> {
+        self.writer.flush()
     }
 
     pub fn save(&self) -> Result<()> {
@@ -2884,5 +3100,145 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         assert!(Workspace::open_at(path.clone(), dir.path().join("lib")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn crash_recovery_pauses_interrupted_running_tasks_and_keeps_queued_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = dir.path().join("desktop-workspace.json");
+        let mut ws = Workspace::open_at_inline(path.clone(), root.clone()).unwrap();
+        let lib = ws.state.default_library.clone();
+        let running_id = ws
+            .transaction(|state| {
+                let id = state.enqueue(new_task(&lib, "running-video", "运行中"))?;
+                state.task_mut(&id).unwrap().status = TaskStatus::Running;
+                Ok(id)
+            })
+            .unwrap();
+        let queued_id = ws
+            .transaction(|state| state.enqueue(new_task(&lib, "queued-video", "排队中")))
+            .unwrap();
+        drop(ws);
+
+        let reopened = Workspace::open_at_inline(path, root).unwrap();
+        assert_eq!(
+            reopened.state.task(&running_id).unwrap().status,
+            TaskStatus::Paused
+        );
+        assert_eq!(
+            reopened.state.task(&queued_id).unwrap().status,
+            TaskStatus::Queued
+        );
+    }
+
+    #[test]
+    fn async_transactions_coalesce_preserve_ordering_and_flush_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = dir.path().join("desktop-workspace.json");
+        let mut ws = Workspace::open_at_inline(path.clone(), root.clone()).unwrap();
+
+        // Rapid async burst coalesces cleanly and persists latest state on flush.
+        for i in 0..20 {
+            ws.transaction_async(|state| {
+                state.positions.insert(
+                    "note-a".into(),
+                    ReadingPosition {
+                        offset: i as f32 * 10.0,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+        ws.flush().unwrap();
+        let mid = Workspace::open_at_inline(path.clone(), root.clone()).unwrap();
+        assert_eq!(mid.state.positions["note-a"].offset, 190.0);
+
+        // Interleaved async write followed immediately by sync transaction never overwrites newer state.
+        ws.transaction_async(|state| {
+            state.positions.insert(
+                "note-a".into(),
+                ReadingPosition {
+                    offset: 250.0,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        ws.transaction(|state| {
+            state.positions.insert(
+                "note-a".into(),
+                ReadingPosition {
+                    offset: 999.0,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        let after_sync = Workspace::open_at_inline(path.clone(), root.clone()).unwrap();
+        assert_eq!(after_sync.state.positions["note-a"].offset, 999.0);
+
+        // Pending async write flushes durably when Workspace drops.
+        ws.transaction_async(|state| {
+            state.positions.insert(
+                "note-b".into(),
+                ReadingPosition {
+                    offset: 42.0,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        drop(ws);
+        let after_drop = Workspace::open_at_inline(path, root).unwrap();
+        assert_eq!(after_drop.state.positions["note-b"].offset, 42.0);
+    }
+
+    #[test]
+    fn async_write_failure_is_reported_via_take_async_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = dir.path().join("desktop-workspace.json");
+        let mut ws = Workspace::open_at_inline(path.clone(), root).unwrap();
+        // Point workspace path at a directory so atomic save fails on the worker thread.
+        let blocking_dir = dir.path().join("not-a-file");
+        std::fs::create_dir_all(&blocking_dir).unwrap();
+        ws.path = blocking_dir;
+        ws.transaction_async(|state| {
+            state.positions.insert(
+                "note-err".into(),
+                ReadingPosition {
+                    offset: 1.0,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        let flushed = ws.flush();
+        assert!(flushed.is_err());
+
+        // Subsequent failure is also observable via take_async_error() without blocking.
+        ws.commit_async().unwrap();
+        // Wait briefly for worker completion before checking take_async_error.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut reported = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(err) = ws.take_async_error() {
+                reported = Some(err);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(reported.is_some());
     }
 }

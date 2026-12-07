@@ -123,12 +123,16 @@ struct Desktop {
     import: desktop_tasks::import::ImportSession,
     /// `keep_video` setting captured for the currently running task job.
     active_keep_video: bool,
+    /// Work directories whose deletion waits for a live or starting worker to exit.
+    deferred_cleanups: Vec<(String, workspace::ClearedTaskWork)>,
     /// Task ID submitted from Home while the user stays on Home to follow its result.
     followed_task: Option<String>,
     /// The running job, a task's or a model's, and the event loop's deadlines.
     work: Entity<Work>,
     /// The task page, whose cards the workbench and the library also show.
     tasks: Entity<task_ui::TasksPage>,
+    /// Bounded scaled thumbnail cache shared across Library, Home, and Tasks covers.
+    covers: Entity<reader_images::CoverImages>,
     theme_frame_pending: bool,
     library_ui: library_ui::LibraryUi,
     /// The Bilibili and YouTube sign-ins.
@@ -180,6 +184,85 @@ impl<T: 'static> Change<T> for Entity<T> {
             cx.notify();
             result
         })
+    }
+}
+
+/// Views that hold the shared `Records` entity; [`RecordsExt`] provides uniform accessors.
+pub(crate) trait HasRecords {
+    fn records(&self) -> &Entity<desktop_store::records::Records>;
+}
+
+pub(crate) trait RecordsExt: HasRecords {
+    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a workspace::Workspace> {
+        self.records().read(cx).workspace.as_ref()
+    }
+
+    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
+        &self.records().read(cx).library
+    }
+
+    fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a workspace::TaskRecord> {
+        self.records().read(cx).task(id)
+    }
+
+    fn with_workspace<R>(
+        &self,
+        cx: &mut App,
+        change: impl FnOnce(&mut workspace::Workspace) -> R,
+    ) -> Option<R> {
+        self.records()
+            .change(cx, |records, _| records.workspace.as_mut().map(change))
+    }
+}
+
+impl<T: HasRecords> RecordsExt for T {}
+
+impl HasRecords for Desktop {
+    fn records(&self) -> &Entity<desktop_store::records::Records> {
+        &self.records
+    }
+}
+
+/// Builds an `on_dismiss` callback that updates a weak entity handle if it is still alive.
+pub(crate) fn weak_dismiss<T: 'static>(
+    cx: &Context<T>,
+    dismiss: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let entity = cx.weak_entity();
+    move |_, cx| {
+        let _ = entity.update(cx, |this, cx| dismiss(this, cx));
+    }
+}
+
+pub(crate) enum PathPick {
+    Selected(PathBuf),
+    Cancelled,
+    Failed(anyhow::Error),
+    Interrupted(String),
+}
+
+/// Opens the native single-file or single-folder chooser and resolves to one outcome.
+pub(crate) fn pick_single_path(
+    directories: bool,
+    prompt: &'static str,
+    cx: &App,
+) -> impl std::future::Future<Output = PathPick> + use<> {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: !directories,
+        directories,
+        multiple: false,
+        prompt: Some(prompt.into()),
+    });
+    async move {
+        match receiver.await {
+            Ok(Ok(Some(paths))) => paths
+                .into_iter()
+                .next()
+                .map_or(PathPick::Cancelled, PathPick::Selected),
+            Ok(Ok(None)) => PathPick::Cancelled,
+            Ok(Err(error)) => PathPick::Failed(error),
+            Err(error) => PathPick::Interrupted(error.to_string()),
+        }
     }
 }
 
@@ -299,7 +382,8 @@ impl Desktop {
         }
         self.message = Some(course2md::tr!("正在保存进度并退出…").into());
         cx.notify();
-        self.work.read(cx).job.is_none() && self.import.preview_workers == 0
+        let work = self.work.read(cx);
+        work.job.is_none() && !work.has_starting() && self.import.preview_workers == 0
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let configuration_directory = course2md::config::config_dir();
@@ -350,11 +434,9 @@ impl Desktop {
                                 });
                             }
                             this.invalidate_source();
+                            this.work
+                                .update(cx, |work, _| work.save_draft_later(Instant::now()));
                         }
-                    }
-                    if field == Field::Source {
-                        this.work
-                            .update(cx, |work, _| work.save_draft_later(Instant::now()));
                     }
                     if field == Field::Search {
                         this.library_ui.list.scroll_to(ListOffset {
@@ -454,7 +536,10 @@ impl Desktop {
         // The library's note rows show what the exports say. The reader is not observed:
         // the shell reads it only on other pages, and draws it as a view of its own.
         subscriptions.push(cx.observe(&exports, |_, _, cx| cx.notify()));
-        let tasks = cx.new(|cx| task_ui::TasksPage::new(records.clone(), work.clone(), cx));
+        let covers = cx.new(|_| reader_images::CoverImages::default());
+        subscriptions.push(cx.observe(&covers, |_, _, cx| cx.notify()));
+        let tasks =
+            cx.new(|cx| task_ui::TasksPage::new(records.clone(), work.clone(), covers.clone(), cx));
         subscriptions.push(cx.subscribe_in(&tasks, window, Self::tasks_event));
         let accounts = cx.new(|cx| account_ui::AccountsView::new(window, cx));
         subscriptions.push(cx.subscribe_in(&accounts, window, Self::accounts_event));
@@ -472,9 +557,11 @@ impl Desktop {
             workspace_error,
             import: Default::default(),
             active_keep_video: false,
+            deferred_cleanups: Vec::new(),
             followed_task: None,
             work,
             tasks,
+            covers,
             theme_frame_pending: false,
             library_ui: library_ui::LibraryUi::new(),
             storage_records: None,
@@ -702,44 +789,20 @@ impl Desktop {
     fn value(&self, field: Field, cx: &App) -> String {
         self.inputs[&field].read(cx).value().trim().to_string()
     }
-    /// The workspace record, when it could be read.
-    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a workspace::Workspace> {
-        self.records.read(cx).workspace.as_ref()
-    }
-    /// The libraries' notes as last scanned.
-    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
-        &self.records.read(cx).library
-    }
-    /// Changes the workspace record, when it could be read.
-    fn with_workspace<R>(
-        &self,
-        cx: &mut App,
-        change: impl FnOnce(&mut workspace::Workspace) -> R,
-    ) -> Option<R> {
-        self.records
-            .change(cx, |records, _| records.workspace.as_mut().map(change))
-    }
     fn pick_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(course2md::tr!("选择课程视频").into()),
-        });
+        let pick = pick_single_path(false, course2md::tr!("选择课程视频"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = prompt.await;
+            let result = pick.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.first() {
-                            this.inputs[&Field::Source].update(cx, |state, cx| {
-                                state.set_value(path.display().to_string(), window, cx)
-                            });
-                            this.inspect_source(window, cx);
-                        }
+                    PathPick::Selected(path) => {
+                        this.inputs[&Field::Source].update(cx, |state, cx| {
+                            state.set_value(path.display().to_string(), window, cx)
+                        });
+                        this.inspect_source(window, cx);
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(_)) | Err(_) => {
+                    PathPick::Cancelled => {}
+                    PathPick::Failed(_) | PathPick::Interrupted(_) => {
                         this.import
                             .set_issue(desktop_tasks::import::WorkbenchIssue::input(
                                 course2md::tr!("无法打开文件选择器"),
@@ -787,6 +850,16 @@ impl Desktop {
         }
         self.poll_storage(cx);
         self.poll_workspace(cx);
+        if let Some(error) = self
+            .records
+            .read(cx)
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.take_async_error())
+        {
+            self.workspace_error = Some(course2md::tr!("任务记录尚未保存：{}", error));
+            cx.notify();
+        }
         if self.work.read(cx).draft_due(Instant::now()) {
             self.save_current_draft(cx);
         }
@@ -805,6 +878,7 @@ impl Desktop {
                     self.storage_ui.job_exited();
                     if let Some(id) = task {
                         self.finish_task(&id, success, cancelled, cx);
+                        self.flush_deferred_cleanup(&id);
                         self.refresh_model_diagnostics(cx);
                     } else {
                         self.work.update(cx, |work, _| {
@@ -860,14 +934,14 @@ impl Desktop {
         }
         if commit
             && let Some(workspace) = &self.records.read(cx).workspace
-            && let Err(error) = workspace.commit()
+            && let Err(error) = workspace.commit_async()
         {
             self.workspace_error =
                 Some(course2md::tr!("任务进度尚未保存：{}", format!("{error:#}")));
         }
         let work = self.work.read(cx);
         if work.closing {
-            if work.job.is_none() && self.import.preview_workers == 0 {
+            if work.job.is_none() && !work.has_starting() && self.import.preview_workers == 0 {
                 cx.quit();
                 return;
             }
@@ -906,8 +980,9 @@ impl Desktop {
         self.storage_ui
             .location_checks
             .begin(generation, &locations);
+        let scan_cache = self.records.read(cx).scan_cache.clone();
         let task = desktop_store::locations::scan_locations(locations, move |location| {
-            let scan = notes::scan_library(&location.root);
+            let scan = notes::scan_library_cached(&location.root, &scan_cache);
             let organization = organize::Library::load(&location.root);
             let cache =
                 desktop_store::library::LibraryViewCache::inspect(location, scan.as_ref().ok());
@@ -1005,7 +1080,7 @@ impl Desktop {
                         }
                         let note_dir = preview.course.dir.clone();
                         let saved = this.with_workspace(cx, |workspace| {
-                            workspace.transaction(|state| {
+                            workspace.transaction_async(|state| {
                                 for task in &mut state.tasks {
                                     if task.note_dir.as_ref() == Some(&note_dir) {
                                         task.unread = false;
@@ -1086,8 +1161,8 @@ impl Desktop {
             ReaderEvent::RetryCourse(course) => {
                 self.retry_or_regenerate_course((**course).clone(), workspace::RunMode::Resume, cx);
             }
-            ReaderEvent::OpenSettings(reason) => {
-                self.open_settings_for_message(reason, window, cx);
+            ReaderEvent::OpenSettings(area, reason) => {
+                self.open_settings_for_area(*area, reason, window, cx);
             }
             ReaderEvent::Message(text) => self.message = Some(text.clone()),
             ReaderEvent::RecordError(text) => self.workspace_error = Some(text.clone()),

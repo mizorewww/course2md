@@ -30,6 +30,36 @@ pub fn make_shared(file: &std::fs::File) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn is_transient_replace_error(err: &std::io::Error) -> bool {
+    // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+    matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Renames `from` to `to`, retrying briefly on Windows when antivirus or
+/// indexers momentarily hold a file handle open.
+pub fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
+        let mut attempt = 0;
+        loop {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(err) if attempt < DELAYS_MS.len() && is_transient_replace_error(&err) => {
+                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
 fn write_atomically(path: &Path, bytes: &[u8], shared: bool) -> Result<()> {
     let dir = path
         .parent()
@@ -49,12 +79,40 @@ fn write_atomically(path: &Path, bytes: &[u8], shared: bool) -> Result<()> {
         make_shared(tmp.as_file())?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(path).with_context(|| {
-        tr!(
-            "替换 {} / Failed to replace {}",
-            path.display(),
-            path.display()
-        )
-    })?;
+    #[cfg(windows)]
+    {
+        const DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
+        let mut tmp = tmp;
+        let mut attempt = 0;
+        loop {
+            match tmp.persist(path) {
+                Ok(_) => break,
+                Err(err) if attempt < DELAYS_MS.len() && is_transient_replace_error(&err.error) => {
+                    std::thread::sleep(std::time::Duration::from_millis(DELAYS_MS[attempt]));
+                    tmp = err.file;
+                    attempt += 1;
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        tr!(
+                            "替换 {} / Failed to replace {}",
+                            path.display(),
+                            path.display()
+                        )
+                    });
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        tmp.persist(path).with_context(|| {
+            tr!(
+                "替换 {} / Failed to replace {}",
+                path.display(),
+                path.display()
+            )
+        })?;
+    }
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! Markdown document in a scrollable `TextView` (see `note_text`), which owns selection,
 //! highlights and virtualization; the screenshots are a list of rows beside it.
 use crate::{
-    Change, Course, Page,
+    Course, HasRecords, Page, RecordsExt as _,
     exports_ui::NoteExports,
     folder_tree::{Command, command_context_menu, with_context_menu},
     note_text,
@@ -169,7 +169,7 @@ pub(crate) enum ReaderEvent {
     /// Retry or resume unfinished work for this note's course in place.
     RetryCourse(Box<Course>),
     /// Open Settings to fix the configuration or service named by this message.
-    OpenSettings(String),
+    OpenSettings(Option<desktop_prefs::SettingsArea>, String),
     /// Positive transient confirmation for the window's snackbar.
     Message(String),
     /// A record the reader writes could not be saved.
@@ -237,6 +237,10 @@ struct NoteState {
     extensions: MarkdownExtensions,
     line_width: Arc<AtomicU32>,
     document: NoteDocument,
+    /// Monotonic generation bumped when `document` changes; matched against `rendered_generation`
+    /// inside `TextViewState`'s observer so `note_is_current` is O(1) per frame.
+    document_generation: u64,
+    rendered_generation: u64,
     /// The decode width of the article's figures.
     figure_size: Size,
 }
@@ -357,6 +361,11 @@ impl ReaderPage {
         // A new parse brings new text to search and lets a pending position apply.
         let parsed = cx.observe(&note, |this, note, cx| {
             let text = note.read(cx).rendered_text();
+            if this.note.rendered_generation != this.note.document_generation
+                && text.source() == this.note.document.markdown
+            {
+                this.note.rendered_generation = this.note.document_generation;
+            }
             if this.find.text.as_ref() != Some(&text) {
                 this.find.text = Some(text);
                 this.find.prepared = None;
@@ -416,6 +425,8 @@ impl ReaderPage {
                 extensions: note_text::note_extensions(line_width.clone(), render_block, open_link),
                 line_width,
                 document: NoteDocument::default(),
+                document_generation: 0,
+                rendered_generation: 0,
                 figure_size: Size::thumbnail(1.),
             },
             find: FindState {
@@ -767,24 +778,32 @@ impl ReaderMetrics {
     }
 }
 
+fn reader_notice_banner(
+    enter_id: impl Into<ElementId>,
+    banner_id: impl Into<ElementId>,
+    kind: NoticeKind,
+    text: impl Into<SharedString>,
+    configure: impl FnOnce(Div) -> Div,
+) -> AnyElement {
+    motion::enter(
+        enter_id,
+        configure(
+            notice_banner(banner_id, kind, text)
+                .flex_shrink_0()
+                .rounded(RADIUS_HERO)
+                .px(rem(20.))
+                .py(rem(16.)),
+        ),
+    )
+}
+
+impl HasRecords for ReaderPage {
+    fn records(&self) -> &Entity<Records> {
+        &self.records
+    }
+}
+
 impl ReaderPage {
-    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a workspace::Workspace> {
-        self.records.read(cx).workspace.as_ref()
-    }
-
-    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
-        &self.records.read(cx).library
-    }
-
-    fn with_workspace<R>(
-        &self,
-        cx: &mut App,
-        change: impl FnOnce(&mut workspace::Workspace) -> R,
-    ) -> Option<R> {
-        self.records
-            .change(cx, |records, _| records.workspace.as_mut().map(change))
-    }
-
     fn course_location<'a>(
         &self,
         course: &Course,
@@ -921,7 +940,7 @@ impl ReaderPage {
             return;
         }
         if let Some(Err(error)) = self.with_workspace(cx, |workspace| {
-            workspace.transaction(|state| {
+            workspace.transaction_async(|state| {
                 state.positions.insert(key.clone(), position.clone());
                 Ok(())
             })
@@ -971,15 +990,15 @@ impl ReaderPage {
             })
     }
     /// Whether the note's document has reached its view and its list.
-    fn note_is_current(&self, cx: &App) -> bool {
+    fn note_is_current(&self) -> bool {
         let note = &self.note;
-        note.list.item_count() == note.document.blocks.len()
-            && note.view.read(cx).rendered_text().source() == note.document.markdown
+        note.rendered_generation == note.document_generation
+            && note.list.item_count() == note.document.blocks.len()
     }
     fn schedule_reader_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.restore.pending.is_none()
             || (self.opened.result_tab == 1 && self.data_loading)
-            || (self.opened.result_tab == 0 && !self.note_is_current(cx))
+            || (self.opened.result_tab == 0 && !self.note_is_current())
         {
             return;
         }
@@ -1098,11 +1117,16 @@ impl ReaderPage {
             nav::watch_url(source.as_ref()?, at)
         });
         self.outline = Rc::new(reader_outline(preview));
+        self.note.document_generation = self.note.document_generation.wrapping_add(1);
+        let generation = self.note.document_generation;
         self.note.view.update(cx, |view, cx| {
             view.clear_range_highlights(cx);
             view.set_text(&document.markdown, cx);
         });
         self.note.document = document;
+        if self.note.view.read(cx).rendered_text().source() == self.note.document.markdown {
+            self.note.rendered_generation = generation;
+        }
     }
 
     /// Search the screenshots once per query change: the matching frames and their
@@ -1414,18 +1438,9 @@ impl ReaderPage {
         let Some(key) = self.reader_source_key() else {
             return;
         };
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(course2md::tr!("选择原视频").into()),
-        });
+        let pick = crate::pick_single_path(false, course2md::tr!("选择原视频"), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match receiver.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
-            };
-            let Some(path) = path else {
+            let crate::PathPick::Selected(path) = pick.await else {
                 return;
             };
             let cancel = Arc::new(AtomicBool::new(false));
@@ -1764,9 +1779,7 @@ impl ReaderPage {
             self.paint_reader_matches(cx);
         }
         let metrics = ReaderMetrics::new(window, !self.outline.is_empty());
-        let export_feedback = self
-            .exports
-            .update(cx, |exports, cx| exports.feedback(&preview.course, cx));
+        let export_feedback = NoteExports::feedback(&self.exports, &preview.course, cx);
         let banner = (!metrics.short)
             .then(|| self.reader_banner(&preview, cx))
             .flatten();
@@ -1983,7 +1996,7 @@ impl ReaderPage {
         metrics: ReaderMetrics,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current_document = self.note_is_current(cx);
+        let current_document = self.note_is_current();
         let note = &mut self.note;
         note.line_width
             .store(metrics.line_width as u32, Ordering::Relaxed);
@@ -2060,7 +2073,6 @@ impl ReaderPage {
                 .child(article)
                 .into_any_element()
         } else {
-            let reader = cx.weak_entity();
             div()
                 .relative()
                 .flex()
@@ -2074,12 +2086,10 @@ impl ReaderPage {
                         .open(self.toc_open)
                         .headline(course2md::tr!("阅读目录"))
                         .close_button(course2md::tr!("关闭"))
-                        .on_dismiss(move |_, cx| {
-                            let _ = reader.update(cx, |this, cx| {
-                                this.toc_open = false;
-                                cx.notify();
-                            });
-                        })
+                        .on_dismiss(crate::weak_dismiss(cx, |this, cx| {
+                            this.toc_open = false;
+                            cx.notify();
+                        }))
                         .child(
                             div()
                                 .pl(rem(8.))
@@ -2492,6 +2502,22 @@ impl ReaderPage {
         ))
     }
 
+    fn open_task_button(
+        &self,
+        id: impl Into<ElementId>,
+        task_id: String,
+        cx: &mut Context<Self>,
+    ) -> MaterialButton {
+        material_button(id, ButtonVariant::Text)
+            .tone(ButtonTone::Neutral)
+            .icon(symbols::task())
+            .child(course2md::tr!("查看任务"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.save_reading_position(cx);
+                cx.emit(ReaderEvent::OpenTask(task_id.clone()));
+            }))
+    }
+
     /// Single unified banner at the top of the note reader (Rule 1 & Rule 3):
     /// 1. Unreadable/missing note files on disk (`Danger` + `[重试读取]`).
     /// 2. Course task actively updating (`Info` + `[查看任务]`).
@@ -2530,14 +2556,13 @@ impl ReaderPage {
             };
             let reading = self.opened.reading;
             let retry_label = course2md::tr!("重试读取");
-            return Some(motion::enter(
+            return Some(reader_notice_banner(
                 "reader-file-notice",
-                notice_banner("reader-file-notice-text", NoticeKind::Danger, text)
-                    .flex_shrink_0()
-                    .rounded(RADIUS_HERO)
-                    .px(rem(20.))
-                    .py(rem(16.))
-                    .child(
+                "reader-file-notice-text",
+                NoticeKind::Danger,
+                text,
+                |banner| {
+                    banner.child(
                         material_button("reload-reader-files", ButtonVariant::Outlined)
                             .tone(ButtonTone::Accent)
                             .icon(symbols::refresh())
@@ -2547,7 +2572,8 @@ impl ReaderPage {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.reload_note(course.clone(), reload_kind, cx)
                             })),
-                    ),
+                    )
+                },
             ));
         }
 
@@ -2568,23 +2594,12 @@ impl ReaderPage {
             } else {
                 course2md::tr!("正在更新笔记，完成后自动刷新")
             };
-            return Some(motion::enter(
+            return Some(reader_notice_banner(
                 "reader-updating-notice",
-                notice_banner("reader-updating-banner", NoticeKind::Info, text)
-                    .flex_shrink_0()
-                    .rounded(RADIUS_HERO)
-                    .px(rem(20.))
-                    .py(rem(16.))
-                    .child(
-                        material_button("reader-updating-task", ButtonVariant::Text)
-                            .tone(ButtonTone::Neutral)
-                            .icon(symbols::task())
-                            .child(course2md::tr!("查看任务"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_reading_position(cx);
-                                cx.emit(ReaderEvent::OpenTask(id.clone()));
-                            })),
-                    ),
+                "reader-updating-banner",
+                NoticeKind::Info,
+                text,
+                |banner| banner.child(self.open_task_button("reader-updating-task", id, cx)),
             ));
         }
 
@@ -2669,6 +2684,11 @@ impl ReaderPage {
                     .is_some_and(|d| desktop_tasks::run::message_indicates_settings(&d))
             });
             let needs_settings = task_needs_settings || issue_needs_settings || ai_stage_issue;
+            let settings_area = task
+                .as_ref()
+                .and_then(|t| t.error.as_ref())
+                .and_then(|e| e.settings_area)
+                .or_else(|| ai_stage_issue.then_some(desktop_prefs::SettingsArea::Services));
             let settings_hint = task
                 .as_ref()
                 .and_then(|t| t.error.as_ref())
@@ -2679,13 +2699,7 @@ impl ReaderPage {
                         .iter()
                         .find_map(|issue| issue.detail())
                 })
-                .unwrap_or_else(|| {
-                    if ai_stage_issue {
-                        "AI 服务".to_owned()
-                    } else {
-                        String::new()
-                    }
-                });
+                .unwrap_or_default();
 
             let retry_course = preview.course.clone();
             let mut actions = h_flex().w_full().gap(rem(8.)).flex_wrap().child(
@@ -2704,22 +2718,19 @@ impl ReaderPage {
                         .child(course2md::tr!("打开设置"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.save_reading_position(cx);
-                            cx.emit(ReaderEvent::OpenSettings(settings_hint.clone()));
+                            cx.emit(ReaderEvent::OpenSettings(
+                                settings_area,
+                                settings_hint.clone(),
+                            ));
                         })),
                 );
             }
             if let Some(ref task) = task {
-                let id = task.id.clone();
-                actions = actions.child(
-                    material_button("reader-view-incomplete-task", ButtonVariant::Text)
-                        .tone(ButtonTone::Neutral)
-                        .icon(symbols::task())
-                        .child(course2md::tr!("查看任务"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.save_reading_position(cx);
-                            cx.emit(ReaderEvent::OpenTask(id.clone()));
-                        })),
-                );
+                actions = actions.child(self.open_task_button(
+                    "reader-view-incomplete-task",
+                    task.id.clone(),
+                    cx,
+                ));
             }
 
             let open = self.processing_details_open;
@@ -2766,34 +2777,32 @@ impl ReaderPage {
                 );
             }
 
-            return Some(motion::enter(
+            return Some(reader_notice_banner(
                 "reader-processing-notice",
-                notice_banner("reader-incomplete-processing", NoticeKind::Warning, summary)
-                    .flex_shrink_0()
-                    .rounded(RADIUS_HERO)
-                    .px(rem(20.))
-                    .py(rem(16.))
-                    .child(actions)
-                    .when(!details.is_empty(), |banner| {
+                "reader-incomplete-processing",
+                NoticeKind::Warning,
+                summary,
+                |banner| {
+                    banner.child(actions).when(!details.is_empty(), |banner| {
                         banner.child(motion::disclosure(
                             "reader-processing-detail-panel",
                             open,
                             v_flex().w_full().gap(rem(8.)).children(details),
                         ))
-                    }),
+                    })
+                },
             ));
         }
 
         // 4. Inline error notice from a reader action (Rule 3).
         if let Some(message) = self.inline_notice.clone() {
-            return Some(motion::enter(
+            return Some(reader_notice_banner(
                 "reader-inline-notice-enter",
-                notice_banner("reader-inline-notice", NoticeKind::Warning, message)
-                    .flex_shrink_0()
-                    .rounded(RADIUS_HERO)
-                    .px(rem(20.))
-                    .py(rem(16.))
-                    .child(
+                "reader-inline-notice",
+                NoticeKind::Warning,
+                message,
+                |banner| {
+                    banner.child(
                         material_button("dismiss-reader-inline-notice", ButtonVariant::Text)
                             .tone(ButtonTone::Neutral)
                             .child(course2md::tr!("关闭"))
@@ -2801,7 +2810,8 @@ impl ReaderPage {
                                 this.inline_notice = None;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                },
             ));
         }
 
@@ -3146,16 +3156,16 @@ impl ReaderPage {
             );
         }
         let label = course2md::tr!("更多笔记操作");
-        ui::menu(
+        ui::overflow_menu(
             "reader-more-menu",
-            ui::tip_button("reader-more", symbols::more_vert(), label, |button| button),
+            label,
+            label,
             MaterialMenu::new("reader-more-items")
                 .width(280.)
                 .items(items),
             window,
             cx,
         )
-        .anchor(Anchor::TopRight)
         .into_any_element()
     }
 
@@ -4088,7 +4098,6 @@ impl ReaderPage {
             })
             .child(body)
             .child(controls);
-        let dismiss = cx.weak_entity();
         Some(
             MaterialDialog::new("reader-image-viewer")
                 .container(ColorRole::SURFACE)
@@ -4100,9 +4109,7 @@ impl ReaderPage {
                 .headline(headline)
                 .content(content)
                 .modal(open)
-                .on_dismiss(move |_, cx| {
-                    let _ = dismiss.update(cx, |this, cx| this.close_reader_image(cx));
-                })
+                .on_dismiss(crate::weak_dismiss(cx, Self::close_reader_image))
                 .into_any_element(),
         )
     }
@@ -4563,13 +4570,10 @@ impl ReaderPage {
         // return button names the origin.
         let library = course2md::tr!("笔记库");
         let crumb = match &self.opened.preview {
-            Some(preview) => {
-                let folder = self.records.read(cx).folder_context(&preview.course.dir);
-                match folder.load_error {
-                    None => format!("{library} · {}", folder.label),
-                    Some(_) => library.to_owned(),
-                }
-            }
+            Some(preview) => match self.records.read(cx).folder_label(&preview.course.dir) {
+                Some(label) => format!("{library} · {label}"),
+                None => library.to_owned(),
+            },
             None => library.to_owned(),
         };
         // So short a window keeps the bar for its tools; the note opens with its title.

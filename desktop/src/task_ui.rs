@@ -1,7 +1,7 @@
 //! The task page: 4 clean groups (`Running`, `Attention`, `Queued`, `Finished`),
 //! in-place course task cards, stage rows, and copyable diagnostic logs.
 use crate::{
-    Desktop, Page, activity,
+    Desktop, HasRecords, Page, RecordsExt as _, activity,
     import_ui::{self, video_cover, video_title},
     symbols, ui,
     workspace::{TaskRecord, TaskStatus},
@@ -165,6 +165,7 @@ trait StageStatusView {
 pub(crate) struct TasksPage {
     records: Entity<Records>,
     work: Entity<Work>,
+    covers: Entity<crate::reader_images::CoverImages>,
     this: WeakEntity<Self>,
     pub(crate) task_list: TaskListUi,
     /// What the window knows beyond the records and the work.
@@ -305,13 +306,16 @@ impl TasksPage {
     pub(crate) fn new(
         records: Entity<Records>,
         work: Entity<Work>,
+        covers: Entity<crate::reader_images::CoverImages>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&records, |_, _, cx| cx.notify()).detach();
         cx.observe(&work, |_, _, cx| cx.notify()).detach();
+        cx.observe(&covers, |_, _, cx| cx.notify()).detach();
         Self {
             records,
             work,
+            covers,
             this: cx.weak_entity(),
             task_list: TaskListUi::new(),
             facts: ShellFacts::default(),
@@ -319,6 +323,10 @@ impl TasksPage {
             entered: HashSet::new(),
             home_footer: None,
         }
+    }
+
+    pub(crate) fn facts(&self) -> &ShellFacts {
+        &self.facts
     }
 
     /// Takes what the window knows; a change draws the page again.
@@ -334,18 +342,6 @@ impl TasksPage {
             self.notice = notice;
             cx.notify();
         }
-    }
-
-    fn workspace<'a>(&self, cx: &'a App) -> Option<&'a crate::workspace::Workspace> {
-        self.records.read(cx).workspace.as_ref()
-    }
-
-    fn library<'a>(&self, cx: &'a App) -> &'a desktop_store::library::LibraryState {
-        &self.records.read(cx).library
-    }
-
-    fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a TaskRecord> {
-        self.records.read(cx).task(id)
     }
 
     fn task_library<'a>(
@@ -839,27 +835,20 @@ impl TasksPage {
     fn task_menu_button(
         &self,
         task: &TaskRecord,
+        items: MaterialMenu,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = &task.id;
         let label = course2md::tr!("更多操作");
-        let items = self.task_menu(task, cx)(window, cx);
-        let trigger =
-            MaterialTooltip::plain(SharedString::from(format!("task-more-tip-{id}")), label)
-                .trigger(IconButton::new(
-                    SharedString::from(format!("task-more-{id}")),
-                    symbols::more_vert(),
-                    label,
-                ));
-        ui::menu(
+        ui::overflow_menu(
             SharedString::from(format!("task-more-menu-{id}")),
-            trigger,
+            label,
+            label,
             items,
             window,
             cx,
         )
-        .anchor(Anchor::TopRight)
         .into_any_element()
     }
 
@@ -925,7 +914,13 @@ impl TasksPage {
         .detach();
     }
 
-    fn task_log_panel(&mut self, id: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+    fn task_log_panel(
+        &mut self,
+        id: &str,
+        text: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let scroll = self
             .task_list
             .log_scrolls
@@ -937,7 +932,10 @@ impl TasksPage {
         let lines: Vec<&str> = text.lines().collect();
         let line_count = lines.len().max(1);
         let gutter_digits = line_count.to_string().len().max(2);
-        let gutter_width = rem((gutter_digits as f32) * 8. + 8.);
+        let widest_no = "9".repeat(gutter_digits);
+        let gutter_width =
+            ui::shaped_width_in_font(&widest_no, TEXT_AUX.into(), mono_font.clone(), window)
+                + rem(8.).to_pixels(window.rem_size());
         let task_id = id.to_owned();
         let copy_text = text.clone();
 
@@ -1162,7 +1160,8 @@ impl TasksPage {
     ) -> AnyElement {
         let id = &task.id;
         let expanded = self.task_list.expanded.as_ref() == Some(id);
-        let more = self.task_menu_button(task, window, cx);
+        let menu = Rc::new(self.task_menu(task, cx));
+        let more = self.task_menu_button(task, menu(window, cx), window, cx);
         let on_home_running = matches!(place, CardPlace::Home) && runs_in_card(task);
         let generating = task.status == TaskStatus::Running;
         let named_by_group = matches!(place, CardPlace::Open { .. })
@@ -1171,7 +1170,7 @@ impl TasksPage {
             && !named_by_group
             && (task.status != TaskStatus::Queued || !matches!(place, CardPlace::Row { .. })))
         .then(|| status_chip(task_status_kind(task)).child(task_status_label(task)));
-        let context_menu = self.task_menu(task, cx);
+        let context_menu = move |window: &mut Window, cx: &mut App| menu(window, cx);
         let in_column = on_home_running && !needs_person(task);
         let inner = in_column.then(|| self.task_body(task, place, window, cx));
         let (outer, head, body) = match place {
@@ -1197,7 +1196,7 @@ impl TasksPage {
                         .then(|| self.task_step_line(task, false, cx))
                         .flatten(),
                 );
-                let head = self.task_card_head(task, place, chip, more, None, facts);
+                let head = self.task_card_head(task, place, chip, more, None, facts, cx);
                 (outer, head.into_any_element(), true)
             }
             CardPlace::Home => {
@@ -1209,7 +1208,7 @@ impl TasksPage {
                         .then(|| self.task_step_line(task, true, cx))
                         .flatten(),
                 );
-                let head = self.task_card_head(task, place, chip, more, inner, facts);
+                let head = self.task_card_head(task, place, chip, more, inner, facts, cx);
                 ([true; 4], head.into_any_element(), !in_column)
             }
         };
@@ -1276,6 +1275,8 @@ impl TasksPage {
                 Some(_) => symbols::schedule(),
                 None => symbols::movie(),
             },
+            &self.covers,
+            cx,
         );
         let display_title = if task.title.trim().is_empty() {
             task.source.title.clone()
@@ -1382,6 +1383,7 @@ impl TasksPage {
     }
 
     /// A card's identity: its cover, title and what is known so far.
+    #[allow(clippy::too_many_arguments)]
     fn task_card_head(
         &self,
         task: &TaskRecord,
@@ -1395,6 +1397,7 @@ impl TasksPage {
             Rems,
             Option<(String, bool)>,
         ),
+        cx: &mut App,
     ) -> Div {
         let id = &task.id;
         let home = matches!(place, CardPlace::Home);
@@ -1428,14 +1431,17 @@ impl TasksPage {
             .gap(rem(16.))
             .child({
                 let duration = duration_secs.map(course2md::render::fmt_ts);
-                video_cover(cover, cover_width).when_some(duration, |cover, duration| {
-                    cover.child(
-                        media_label(format!("task-duration-{id}"), duration)
-                            .absolute()
-                            .right(rem(8.))
-                            .bottom(rem(8.)),
-                    )
-                })
+                video_cover(cover, cover_width, &self.covers, cx).when_some(
+                    duration,
+                    |cover, duration| {
+                        cover.child(
+                            media_label(format!("task-duration-{id}"), duration)
+                                .absolute()
+                                .right(rem(8.))
+                                .bottom(rem(8.)),
+                        )
+                    },
+                )
             })
             .child(
                 v_flex()
@@ -1757,7 +1763,7 @@ impl TasksPage {
         });
         let log = task_log_text(task)
             .filter(|_| self.task_list.logs_open.contains(&id))
-            .map(|text| self.task_log_panel(&id, text, cx));
+            .map(|text| self.task_log_panel(&id, text, window, cx));
 
         v_flex()
             .w_full()
@@ -1854,6 +1860,12 @@ impl TasksPage {
                 };
                 (label, stage.fraction)
             })
+    }
+}
+
+impl HasRecords for TasksPage {
+    fn records(&self) -> &Entity<Records> {
+        &self.records
     }
 }
 
@@ -2125,7 +2137,8 @@ mod tests {
             )
         });
         let work = cx.new(|_| desktop_tasks::job::Work::new());
-        let page = cx.new(|cx| TasksPage::new(records, work, cx));
+        let covers = cx.new(|_| crate::reader_images::CoverImages::default());
+        let page = cx.new(|cx| TasksPage::new(records, work, covers, cx));
         let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|cx| {
             let asked = asked.clone();

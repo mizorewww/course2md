@@ -20,29 +20,47 @@ fn source_url(meta: &VideoMeta) -> String {
     source.to_string()
 }
 
-/// Existing timestamps and fragments must not mask the requested seek time.
-/// `source` is resolved by the caller (canonicalize runs once per render,
-/// not once per section).
-fn ts_url_from(source: &str, sec: f64) -> String {
-    let Some(mut url) = parse_url(source) else {
-        return source.to_string();
-    };
-    let seconds = (sec.max(0.0).floor() as u64).to_string();
-    if url.scheme() == "file" {
-        url.set_fragment(Some(&format!("t={seconds}")));
-    } else {
+/// Pre-parses `source` once per render and removes any existing `t` query param
+/// or fragment (for non-`file` URLs) so per-section timestamp URLs only clone and
+/// append `t`.
+fn prepare_ts_base(source: &str) -> Option<url::Url> {
+    let mut url = parse_url(source)?;
+    if url.scheme() != "file" {
         let pairs: Vec<_> = url
             .query_pairs()
             .filter(|(key, _)| key != "t")
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
         url.set_query(None);
-        url.query_pairs_mut()
-            .extend_pairs(pairs)
-            .append_pair("t", &seconds);
+        if !pairs.is_empty() {
+            url.query_pairs_mut().extend_pairs(pairs);
+        }
         url.set_fragment(None);
     }
+    Some(url)
+}
+
+fn ts_url_from_base(source: &str, base: Option<&url::Url>, sec: f64) -> String {
+    let Some(base) = base else {
+        return source.to_string();
+    };
+    let mut url = base.clone();
+    let seconds = (sec.max(0.0).floor() as u64).to_string();
+    if url.scheme() == "file" {
+        url.set_fragment(Some(&format!("t={seconds}")));
+    } else {
+        url.query_pairs_mut().append_pair("t", &seconds);
+    }
     url.into()
+}
+
+/// Existing timestamps and fragments must not mask the requested seek time.
+/// `source` is resolved by the caller (canonicalize runs once per render,
+/// not once per section).
+#[cfg(test)]
+fn ts_url_from(source: &str, sec: f64) -> String {
+    let base = prepare_ts_base(source);
+    ts_url_from_base(source, base.as_ref(), sec)
 }
 
 /// md 侧的最小转义策略：标题/作者等内联元信息只 strip 换行（换行会截断 ATX
@@ -74,6 +92,12 @@ fn parse_url(value: &str) -> Option<url::Url> {
         .filter(|url| url.scheme().len() > 1)
 }
 
+/// Only web and local file URLs may become clickable HTML links (`href`).
+fn safe_html_href(url: &str) -> Option<&str> {
+    let parsed = parse_url(url)?;
+    matches!(parsed.scheme(), "http" | "https" | "file").then_some(url)
+}
+
 /// Link destination: a URL as is; anything else (a path that is not a file
 /// URL here, such as a note made on another system) inside `<...>`, so spaces
 /// and parentheses stay part of the destination.
@@ -92,8 +116,9 @@ pub fn render_markdown(meta: &VideoMeta, sections: &[Section]) -> String {
     } else {
         format!("- {}\n", tr!("作者 {}", md_inline(&meta.uploader)))
     };
-    // 本地来源的 canonicalize 每次渲染只算一次
+    // 本地来源的 canonicalize 和 URL 解析每次渲染只算一次
     let source = source_url(meta);
+    let base_url = prepare_ts_base(&source);
     let mut md = String::new();
     // 写 String 不会失败，unwrap 安全
     write!(md, "# {title}\n\n").unwrap();
@@ -131,7 +156,7 @@ pub fn render_markdown(meta: &VideoMeta, sections: &[Section]) -> String {
                 md,
                 "## [{}]({})\n\n",
                 fmt_ts(s.t),
-                md_link_target(&ts_url_from(&source, s.t))
+                md_link_target(&ts_url_from_base(&source, base_url.as_ref(), s.t))
             )
             .unwrap();
         }
@@ -155,11 +180,22 @@ pub fn render_markdown(meta: &VideoMeta, sections: &[Section]) -> String {
     md
 }
 
+#[cfg(test)]
 pub(crate) fn render_html(meta: &VideoMeta, sections: &[Section]) -> String {
+    let mut math_cache = crate::math::MathHtmlCache::new();
+    render_html_with_cache(meta, sections, &mut math_cache)
+}
+
+pub(crate) fn render_html_with_cache(
+    meta: &VideoMeta,
+    sections: &[Section],
+    math_cache: &mut crate::math::MathHtmlCache,
+) -> String {
     let mut body = String::new();
     let mut details = Vec::new();
-    // 本地来源的 canonicalize 每次渲染只算一次
+    // 本地来源的 canonicalize 和 URL 解析每次渲染只算一次
     let source = source_url(meta);
+    let base_url = prepare_ts_base(&source);
     if !meta.uploader.is_empty() {
         details.push(tr!("作者 {}", esc(&meta.uploader)));
     }
@@ -167,11 +203,15 @@ pub(crate) fn render_html(meta: &VideoMeta, sections: &[Section]) -> String {
         details.push(tr!("时长 {}", fmt_ts(meta.duration)));
     }
     if !meta.webpage_url.is_empty() {
-        details.push(format!(
-            "<a href=\"{}\">{}</a>",
-            esc(&source),
-            esc(tr!("源视频"))
-        ));
+        if let Some(href) = safe_html_href(&source) {
+            details.push(format!(
+                "<a href=\"{}\">{}</a>",
+                esc(href),
+                esc(tr!("源视频"))
+            ));
+        } else {
+            details.push(esc(&meta.webpage_url));
+        }
     }
     details.push(tr!(
         "{} 张截图 / {} 段文字",
@@ -190,13 +230,18 @@ pub(crate) fn render_html(meta: &VideoMeta, sections: &[Section]) -> String {
         if meta.webpage_url.is_empty() {
             write!(body, "{}", esc(&fmt_ts(s.t))).unwrap();
         } else {
-            write!(
-                body,
-                "<a href=\"{}\" target=\"_blank\">{}</a>",
-                esc(&ts_url_from(&source, s.t)),
-                esc(&fmt_ts(s.t))
-            )
-            .unwrap();
+            let ts_url = ts_url_from_base(&source, base_url.as_ref(), s.t);
+            if let Some(href) = safe_html_href(&ts_url) {
+                write!(
+                    body,
+                    "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+                    esc(href),
+                    esc(&fmt_ts(s.t))
+                )
+                .unwrap();
+            } else {
+                write!(body, "{}", esc(&fmt_ts(s.t))).unwrap();
+            }
         }
         body.push_str("</h2>\n");
         if !s.image.is_empty() {
@@ -209,9 +254,14 @@ pub(crate) fn render_html(meta: &VideoMeta, sections: &[Section]) -> String {
             .unwrap();
         }
         for ev in &s.speech {
-            writeln!(body, "<p>{}</p>", rich(&ev.text)).unwrap();
+            writeln!(body, "<p>{}</p>", rich_cached(&ev.text, math_cache)).unwrap();
             if let Some(translation) = &ev.translation {
-                writeln!(body, "<p class=\"translation\">{}</p>", rich(translation)).unwrap();
+                writeln!(
+                    body,
+                    "<p class=\"translation\">{}</p>",
+                    rich_cached(translation, math_cache)
+                )
+                .unwrap();
             }
         }
         body.push_str("</section>\n");
@@ -237,8 +287,8 @@ fn document_language(sections: &[Section]) -> &'static str {
 }
 
 /// Note text with its formulas typeset; everything else escaped.
-pub(crate) fn rich(s: &str) -> String {
-    crate::math::html(s, esc)
+pub(crate) fn rich_cached(s: &str, math_cache: &mut crate::math::MathHtmlCache) -> String {
+    crate::math::html_cached(s, esc, math_cache)
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -414,6 +464,56 @@ mod tests {
         assert!(
             english.contains(&format!("alt=\"{}\"", esc(&caption))),
             "{english}"
+        );
+    }
+
+    #[test]
+    fn html_rejects_unsafe_href_schemes_and_adds_rel_noopener() {
+        let section = [Section {
+            t: 12.0,
+            end: 20.0,
+            image: String::new(),
+            speech: vec![TranscriptEvent {
+                start: 12.0,
+                end: 15.0,
+                text: "hi".into(),
+                raw: None,
+                translation: None,
+            }],
+        }];
+        for dangerous in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+        ] {
+            let m = VideoMeta {
+                title: "unsafe".into(),
+                uploader: String::new(),
+                duration: 20.0,
+                webpage_url: dangerous.into(),
+                extractor: "generic".into(),
+                id: "x".into(),
+            };
+            let html = render_html(&m, &section);
+            assert!(
+                !html.contains("<a href="),
+                "unsafe scheme {dangerous} must not emit <a href>: {html}"
+            );
+            assert!(html.contains("<h2>00:12</h2>"), "{html}");
+        }
+        let safe = VideoMeta {
+            title: "safe".into(),
+            uploader: String::new(),
+            duration: 20.0,
+            webpage_url: "https://example.com/watch?v=1".into(),
+            extractor: "generic".into(),
+            id: "1".into(),
+        };
+        let html = render_html(&safe, &section);
+        assert!(
+            html.contains("target=\"_blank\" rel=\"noopener noreferrer\""),
+            "{html}"
         );
     }
 }

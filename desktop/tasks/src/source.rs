@@ -131,6 +131,11 @@ fn error_kind(error: &anyhow::Error) -> FailureKind {
     FailureKind::Other
 }
 
+/// Returns `true` when `error` carries a typed [`FailureKind::LoginRequired`] cause.
+pub fn error_requires_login(error: &anyhow::Error) -> bool {
+    error_kind(error) == FailureKind::LoginRequired
+}
+
 /// Local sources use a content digest identity; online sources use platform ids.
 pub fn is_local_identity(identity: &str) -> bool {
     identity.starts_with("local:sha256:")
@@ -725,6 +730,7 @@ fn inspect_local(input: String, cancel: &AtomicBool) -> Result<Source> {
             "-show_streams",
             "-of",
             "json",
+            "-i",
             &input,
         ],
         cancel,
@@ -896,9 +902,20 @@ pub fn refresh_subtitles(
             current_identity == source.identity,
             c2m_i18n::tr!("视频文件内容发生变化，请重新读取视频")
         );
+        let probe_path = c2m_config::config::canonicalize(Path::new(&source.input))
+            .unwrap_or_else(|_| PathBuf::from(&source.input));
+        let probe_input = probe_path.to_string_lossy();
         let bytes = command(
             "ffprobe",
-            &["-v", "error", "-show_streams", "-of", "json", &source.input],
+            &[
+                "-v",
+                "error",
+                "-show_streams",
+                "-of",
+                "json",
+                "-i",
+                &probe_input,
+            ],
             &cancel,
         )?;
         let metadata = serde_json::from_slice(&bytes)?;

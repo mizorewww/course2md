@@ -11,19 +11,15 @@ use desktop_tasks::run;
 use desktop_tasks::task_view::{TaskAction, TaskGroup, task_group, task_status_label};
 use std::collections::HashMap;
 
-pub(crate) fn settings_tab_for_message(message: &str) -> settings_ui::SettingsTab {
-    let lower = message.to_ascii_lowercase();
-    let is_service_or_account = [
-        "服务", "密钥", "账号", "登录", "鉴权", "授权", "接口", "地址", "cookie", "api", "key",
-        "codex", "chatgpt", "ollama", "bilibili", "b站", "b 站", "youtube", "401", "403",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle) || lower.contains(needle));
-    if is_service_or_account {
-        settings_ui::SettingsTab::Services
-    } else {
-        settings_ui::SettingsTab::Generation
+pub(crate) fn settings_tab_for_area(area: desktop_prefs::SettingsArea) -> settings_ui::SettingsTab {
+    match area {
+        desktop_prefs::SettingsArea::Services => settings_ui::SettingsTab::Services,
+        desktop_prefs::SettingsArea::Generation => settings_ui::SettingsTab::Generation,
     }
+}
+
+pub(crate) fn settings_tab_for_message(message: &str) -> settings_ui::SettingsTab {
+    settings_tab_for_area(run::settings_area_hint_for_message(message))
 }
 
 impl Desktop {
@@ -66,6 +62,25 @@ impl Desktop {
         }
     }
 
+    /// High-frequency non-destructive workspace update flushed on the coalescing background writer.
+    pub(crate) fn transact_async<T>(
+        &mut self,
+        failure: &str,
+        edit: impl FnOnce(&mut workspace::State) -> Result<T>,
+        cx: &mut App,
+    ) -> Option<T> {
+        let result = self.records.change(cx, |records, _| {
+            Some(records.workspace.as_mut()?.transaction_async(edit))
+        })?;
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.report(failure, error);
+                None
+            }
+        }
+    }
+
     fn report(&mut self, failure: &str, error: anyhow::Error) {
         self.workspace_error = Some(failure.replacen("{}", &format!("{error:#}"), 1));
     }
@@ -75,14 +90,17 @@ impl Desktop {
             .update(cx, |page, cx| page.set_notice(notice, cx));
     }
 
-    /// Opens Settings on the tab relevant to `message`.
-    pub(crate) fn open_settings_for_message(
+    /// Opens Settings on the typed `area`, falling back to `message` classification.
+    pub(crate) fn open_settings_for_area(
         &mut self,
+        area: Option<desktop_prefs::SettingsArea>,
         message: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tab = settings_tab_for_message(message);
+        let tab = area
+            .map(settings_tab_for_area)
+            .unwrap_or_else(|| settings_tab_for_message(message));
         if self.page == Page::Settings {
             self.select_settings_tab(tab, window, cx);
         } else {
@@ -91,18 +109,14 @@ impl Desktop {
         }
     }
 
-    /// The task with this id, if the record is readable.
-    pub(crate) fn task<'a>(&self, id: &str, cx: &'a App) -> Option<&'a TaskRecord> {
-        self.records.read(cx).task(id)
-    }
-
     /// Change the current draft and record it.
     pub(crate) fn update_draft(
         &mut self,
         edit: impl FnOnce(&mut workspace::Draft),
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(edited) = self.with_workspace(cx, |workspace| edit_current_draft(workspace, edit))
+        let Some(edited) =
+            self.with_workspace(cx, |workspace| edit_current_draft_async(workspace, edit))
         else {
             return false;
         };
@@ -331,9 +345,14 @@ impl Desktop {
                 Err(error) => {
                     let message =
                         course2md::tr!("选中的视频尚未加入队列：{}", format!("{error:#}"));
-                    let needs_settings = run::message_indicates_settings(&message);
-                    self.import
-                        .set_issue(WorkbenchIssue::plan(message, needs_settings));
+                    let area = run::settings_area_for_error(&error)
+                        .or_else(|| run::settings_area_for_message(&message));
+                    self.import.set_issue(match area {
+                        Some(area) => {
+                            WorkbenchIssue::with_area(WorkbenchIssueKind::Plan, message, area)
+                        }
+                        None => WorkbenchIssue::plan(message, false),
+                    });
                     cx.notify();
                     return;
                 }
@@ -727,6 +746,7 @@ impl Desktop {
             .cloned()
         else {
             self.work.update(cx, |work, _| work.end_start(task_id));
+            self.flush_deferred_cleanup(task_id);
             return;
         };
         let start = match run::start_request(
@@ -767,6 +787,7 @@ impl Desktop {
         let work = self.work.read(cx);
         if !work.is_starting(&task.id) || work.job.is_some() || work.closing || !current {
             self.work.update(cx, |work, _| work.end_start(&task.id));
+            self.flush_deferred_cleanup(&task.id);
             return;
         }
         let run::PreparedStart {
@@ -792,10 +813,43 @@ impl Desktop {
             let job = started.await;
             let _ = this.update(cx, |this, cx| match job {
                 Ok(job) => {
-                    let status = course2md::tr!("正在生成《{}》", task.title);
-                    this.work.change(cx, |work, _| {
-                        work.install(&task.id, job, status, Instant::now())
+                    let still_starting = {
+                        let work = this.work.read(cx);
+                        work.is_starting(&task.id) && !work.closing && work.job.is_none()
+                    };
+                    let still_running = this.workspace(cx).is_some_and(|workspace| {
+                        workspace
+                            .state
+                            .task(&task.id)
+                            .is_some_and(|record| record.status == TaskStatus::Running)
                     });
+                    if still_starting && still_running {
+                        let status = course2md::tr!("正在生成《{}》", task.title);
+                        this.work.change(cx, |work, _| {
+                            work.install(&task.id, job, status, Instant::now())
+                        });
+                    } else {
+                        job.cancel();
+                        this.work.update(cx, |work, _| work.end_start(&task.id));
+                        let pending = this.take_deferred_cleanup(&task.id);
+                        drop(crate::spawn_blocking_io(move || {
+                            let deadline = Instant::now() + std::time::Duration::from_secs(3);
+                            while let Ok(event) = job
+                                .events
+                                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                            {
+                                if matches!(event, Event::Exit { .. }) {
+                                    break;
+                                }
+                            }
+                            drop(job);
+                            for cleared in &pending {
+                                workspace::clean_cleared_task_work(cleared);
+                            }
+                        }));
+                        this.wake_poll(cx);
+                        this.start_next_task(cx);
+                    }
                     cx.notify();
                 }
                 Err(error) => {
@@ -807,6 +861,34 @@ impl Desktop {
         .detach();
     }
 
+    pub(crate) fn take_deferred_cleanup(
+        &mut self,
+        task_id: &str,
+    ) -> Vec<workspace::ClearedTaskWork> {
+        let mut remaining = Vec::new();
+        let mut pending = Vec::new();
+        for (id, cleared) in std::mem::take(&mut self.deferred_cleanups) {
+            if id == task_id {
+                pending.push(cleared);
+            } else {
+                remaining.push((id, cleared));
+            }
+        }
+        self.deferred_cleanups = remaining;
+        pending
+    }
+
+    pub(crate) fn flush_deferred_cleanup(&mut self, task_id: &str) {
+        let pending = self.take_deferred_cleanup(task_id);
+        if !pending.is_empty() {
+            drop(crate::spawn_blocking_io(move || {
+                for cleared in &pending {
+                    workspace::clean_cleared_task_work(cleared);
+                }
+            }));
+        }
+    }
+
     fn fail_task_before_start(
         &mut self,
         task_id: &str,
@@ -814,6 +896,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.work.update(cx, |work, _| work.end_start(task_id));
+        self.flush_deferred_cleanup(task_id);
         if let Some(Err(error)) = self.with_workspace(cx, |workspace| {
             run::fail_before_start(workspace, task_id, &error)
         }) {
@@ -934,6 +1017,8 @@ impl Desktop {
 
     /// A note open in the reader that a task has just updated is read again in place.
     fn reload_replaced_note(&mut self, note: &std::path::Path, cx: &mut Context<Self>) {
+        self.covers
+            .update(cx, |covers, cx| covers.invalidate_under(note, cx));
         let shown = self
             .opened(cx)
             .preview
@@ -965,7 +1050,7 @@ impl Desktop {
             self.tasks
                 .update(cx, |page, _| page.close_task_details(&previous));
         }
-        self.transact(
+        self.transact_async(
             course2md::tr!("任务选择尚未保存：{}"),
             |state| {
                 state.selected_task = Some(id.to_owned());
@@ -1112,6 +1197,7 @@ impl Desktop {
 
     pub(crate) fn cancel_or_remove_task(&mut self, id: &str, cx: &mut Context<Self>) {
         let active = self.is_running_task(id, cx);
+        let starting = self.work.read(cx).is_starting(id);
         let target = id.to_owned();
         if let Some((cleared, was_running)) = self.transact(
             course2md::tr!("任务记录尚未保存：{}"),
@@ -1121,20 +1207,27 @@ impl Desktop {
             if self.followed_task.as_deref() == Some(id) {
                 self.followed_task = None;
             }
-            if was_running || active {
+            self.tasks.update(cx, |page, _| {
+                page.forget_tasks(std::slice::from_ref(&target))
+            });
+            if active || starting {
                 Self::write_worker_control(cleared.work_dir.clone(), Intent::Cancel);
                 if let Some(job) = &self.work.read(cx).job
                     && self.work.read(cx).active_task.as_deref() == Some(id)
                 {
                     job.cancel();
                 }
+                // Defer directory deletion until the live or starting worker exits so
+                // cleanup cannot race with `control.json` or an active child process.
+                self.deferred_cleanups.push((target, cleared));
+            } else {
+                drop(crate::spawn_blocking_io(move || {
+                    if was_running {
+                        let _ = run::write_control(&cleared.work_dir, Intent::Cancel);
+                    }
+                    workspace::clean_cleared_task_work(&cleared);
+                }));
             }
-            self.tasks.update(cx, |page, _| {
-                page.forget_tasks(std::slice::from_ref(&target))
-            });
-            drop(crate::spawn_blocking_io(move || {
-                workspace::clean_cleared_task_work(&cleared);
-            }));
             self.start_next_task(cx);
         }
         cx.notify();
@@ -1230,12 +1323,13 @@ impl Desktop {
             TaskAction::Regenerate => self.retry_task_in_place(&id, RunMode::Fresh, cx),
             TaskAction::PrepareModel => self.prepare_task_model(&task, cx),
             TaskAction::OpenSettings => {
+                let area = task.error.as_ref().and_then(|err| err.settings_area);
                 let reason = task
                     .error
                     .as_ref()
                     .map(|err| err.message.as_str())
                     .unwrap_or_default();
-                self.open_settings_for_message(reason, window, cx);
+                self.open_settings_for_area(area, reason, window, cx);
             }
             TaskAction::Reassociate(library) => {
                 self.begin_library_reassociation(library.clone(), window, cx)

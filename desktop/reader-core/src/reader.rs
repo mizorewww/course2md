@@ -63,16 +63,17 @@ impl Frame {
         transcript: String,
         body_index: Option<usize>,
     ) -> Self {
-        let image = path.and_then(|path| {
-            let (width, height) = image::image_dimensions(&path)
-                .ok()
-                .filter(|(width, height)| *width > 0 && *height > 0)?;
-            Some(FrameImage {
-                path,
-                width,
-                height,
-            })
-        });
+        let image = path.and_then(probe_frame_image);
+        Self::from_parts(anchor, image, seconds, transcript, body_index)
+    }
+
+    fn from_parts(
+        anchor: String,
+        image: Option<FrameImage>,
+        seconds: f64,
+        transcript: String,
+        body_index: Option<usize>,
+    ) -> Self {
         let search_text = format!(
             "{}\n{}",
             c2m_artifact::render::fmt_ts(seconds),
@@ -87,6 +88,54 @@ impl Frame {
             body_index,
         }
     }
+}
+
+fn probe_frame_image(path: PathBuf) -> Option<FrameImage> {
+    let (width, height) = image::image_dimensions(&path)
+        .ok()
+        .filter(|(width, height)| *width > 0 && *height > 0)?;
+    Some(FrameImage {
+        path,
+        width,
+        height,
+    })
+}
+
+fn probe_frame_images_parallel(paths: Vec<Option<PathBuf>>) -> Vec<Option<FrameImage>> {
+    const PROBE_LANES: usize = 4;
+    let len = paths.len();
+    if len <= 4 {
+        return paths
+            .into_iter()
+            .map(|p| p.and_then(probe_frame_image))
+            .collect();
+    }
+    let workers = PROBE_LANES.min(len);
+    let chunk_size = len.div_ceil(workers);
+    let mut out = vec![None; len];
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for (chunk_idx, chunk) in paths.chunks(chunk_size).enumerate() {
+            let start = chunk_idx * chunk_size;
+            handles.push((
+                start,
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|path| path.clone().and_then(probe_frame_image))
+                        .collect::<Vec<_>>()
+                }),
+            ));
+        }
+        for (start, handle) in handles {
+            if let Ok(probed) = handle.join() {
+                for (offset, img) in probed.into_iter().enumerate() {
+                    out[start + offset] = img;
+                }
+            }
+        }
+    });
+    out
 }
 
 #[derive(Default)]
@@ -577,13 +626,39 @@ pub fn load_reader_data(preview: &notes::Preview) -> ReaderData {
         .enumerate()
         .filter_map(|(index, block)| block.section_index().map(|section| (section, index)))
         .collect();
-    for (index, frame) in manifest.frames.iter().enumerate() {
-        let section = preview
-            .document
-            .sections
-            .iter()
-            .enumerate()
-            .find(|(_, section)| section.image == frame.image);
+    let mut sections_by_image: HashMap<&str, _> =
+        HashMap::with_capacity(preview.document.sections.len());
+    for (section_index, section) in preview.document.sections.iter().enumerate() {
+        if !section.image.is_empty() {
+            sections_by_image
+                .entry(section.image.as_str())
+                .or_insert((section_index, section));
+        }
+    }
+    let canonical_dir = dir.canonicalize().ok();
+    let mut verified_dirs = std::collections::HashSet::new();
+    let frame_paths: Vec<Option<PathBuf>> = manifest
+        .frames
+        .iter()
+        .map(|frame| {
+            canonical_dir
+                .as_deref()
+                .and_then(|canonical| {
+                    c2m_artifact::artifact::safe_asset_path_under_canonical_cached(
+                        canonical,
+                        &frame.image,
+                        &mut verified_dirs,
+                    )
+                    .ok()
+                    .map(|_| dir.join(&frame.image))
+                })
+                .or_else(|| c2m_artifact::artifact::safe_asset_path(dir, &frame.image).ok())
+        })
+        .collect();
+    let probed_images = probe_frame_images_parallel(frame_paths);
+    let mut cached_heading_times: Option<Vec<(usize, Option<f64>)>> = None;
+    for ((index, frame), image) in manifest.frames.iter().enumerate().zip(probed_images) {
+        let section = sections_by_image.get(frame.image.as_str()).copied();
         let transcript = section
             .map(|(_, section)| {
                 section
@@ -597,10 +672,14 @@ pub fn load_reader_data(preview: &notes::Preview) -> ReaderData {
         let body_index = section
             .and_then(|(section, _)| headings.get(&section))
             .copied()
-            .or_else(|| nav::nearest_time(heading_times(&preview.blocks), frame.t).map(|(i, _)| i));
-        let frame = Frame::new(
+            .or_else(|| {
+                let times = cached_heading_times
+                    .get_or_insert_with(|| heading_times(&preview.blocks).collect());
+                nav::nearest_time(times.iter().copied(), frame.t).map(|(i, _)| i)
+            });
+        let frame = Frame::from_parts(
             format!("frame:{index}:{}", frame.image),
-            c2m_artifact::artifact::safe_asset_path(dir, &frame.image).ok(),
+            image,
             frame.t,
             transcript,
             body_index,

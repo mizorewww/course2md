@@ -142,10 +142,14 @@ impl Backend {
         }
     }
 
-    fn load(self, control: &TaskControl) -> Result<Box<dyn Transcribe>> {
+    fn load(self, control: &TaskControl, chunk_dir: &Path) -> Result<Box<dyn Transcribe>> {
         Ok(match self {
             Self::Llama(server) => Box::new(server.start(control)?),
-            Self::Npu(model) => Box::new(crate::npu::NpuWorker::start(&model, control)?),
+            Self::Npu(model) => Box::new(crate::npu::NpuWorker::start(
+                &model,
+                control,
+                Some(chunk_dir),
+            )?),
             #[cfg(apple_native)]
             Self::Coreml(model) => Box::new(crate::apple::CoremlAsr::load_for_task(&model)?),
             Self::Api(api) => Box::new(CloudSpeech::new(&api, control)?),
@@ -212,12 +216,12 @@ fn transcribe_all(
         );
         return Ok(Vec::new());
     }
-    let engine = backend.load(control)?;
+    let tmp = crate::runtime::temp_work_dir("asr")?;
+    let engine = backend.load(control, tmp.path())?;
     tracing::debug!(
         secs = format_args!("{:.1}", started.elapsed().as_secs_f64()),
         "asr ready"
     );
-    let tmp = crate::runtime::temp_work_dir("asr")?;
     let pending: Vec<(usize, Seg)> = segs
         .iter()
         .copied()
@@ -369,15 +373,16 @@ impl LlamaServer {
         let args = build_server_args(&self, caps, port);
         tracing::info!(bin = %bin.display(), args = %args.join(" "), "llama-server");
         crate::progress::start(Stage::ModelLoad);
-        let mut child = crate::runtime::ManagedChild::spawn(
-            "llama-server",
-            Command::new(&bin)
-                .args(&args)
-                .stdout(Stdio::null())
-                // stderr 不能 inherit：llama-server 每个 chunk 都打 slot timing 日志，
-                // 会破坏进度条的原地更新。piped + 后台 drain，尾部用于失败诊断。
-                .stderr(Stdio::piped()),
-        )?;
+        let mut server_cmd = Command::new(&bin);
+        server_cmd
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            // stderr 不能 inherit：llama-server 每个 chunk 都打 slot timing 日志，
+            // 会破坏进度条的原地更新。piped + 后台 drain，尾部用于失败诊断。
+            .stderr(Stdio::piped());
+        crate::runtime::hide_console(&mut server_cmd);
+        let mut child = crate::runtime::ManagedChild::spawn("llama-server", &mut server_cmd)?;
         let stderr = child
             .take_stderr()
             .map(|s| crate::runtime::drain_stderr(s, "llama_server"))
@@ -718,15 +723,22 @@ fn qwen_rejection(error: anyhow::Error) -> anyhow::Error {
 /// version promise, and its form is consumed by sending, while a retry sends these
 /// same bytes again.
 fn transcription_form(model: &str, audio: &[u8]) -> (String, Vec<u8>) {
-    let boundary = format!(
-        "course2md-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
-    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").into_bytes();
+    let suffix = crate::runtime::random_b64url(24).unwrap_or_else(|_| {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        )
+    });
+    let boundary = format!("course2md-{suffix}");
+    let sanitized_model: String = model
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n'))
+        .collect();
+    let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{sanitized_model}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").into_bytes();
     body.extend_from_slice(audio);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)

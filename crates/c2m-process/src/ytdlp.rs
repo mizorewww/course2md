@@ -12,6 +12,18 @@ pub const ENV_OVERRIDE: &str = "COURSE2MD_YTDLP";
 
 const NAME: &str = "yt-dlp";
 
+#[cfg(target_os = "macos")]
+fn is_macos_app_bundle_dir(dir: &Path) -> bool {
+    dir.file_name() == Some(OsStr::new("MacOS"))
+        && dir.parent().and_then(Path::file_name) == Some(OsStr::new("Contents"))
+        && dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.ends_with(".app"))
+}
+
 /// 随包自带/同目录：桌面安装包的 `yt-dlp/` 目录（onedir 构建，见
 /// [`tools::bundled_dirs`]）、exe 旁、`.app` 的 Contents/Resources[/bin]。
 fn bundled_dirs() -> Vec<PathBuf> {
@@ -22,11 +34,11 @@ fn bundled_dirs() -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        dirs.extend([
-            dir.to_path_buf(),
-            dir.join("../Resources"),
-            dir.join("../Resources/bin"),
-        ]);
+        dirs.push(dir.to_path_buf());
+        #[cfg(target_os = "macos")]
+        if is_macos_app_bundle_dir(dir) {
+            dirs.extend([dir.join("../Resources"), dir.join("../Resources/bin")]);
+        }
     }
     dirs
 }

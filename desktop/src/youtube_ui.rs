@@ -561,13 +561,6 @@ impl AccountsView {
             );
         }
         if let Some(choice) = self.youtube.choice.clone() {
-            let menu_id = ElementId::from("youtube-actions");
-            let trigger = MaterialTooltip::plain("youtube-actions-tip", course2md::tr!("账号操作"))
-                .trigger(IconButton::new(
-                    "youtube-actions-button",
-                    symbols::more_vert(),
-                    course2md::tr!("{} 操作", course2md::tr!("YouTube 账号")),
-                ));
             let items = MaterialMenu::new("youtube-action-items")
                 .width(240.)
                 .item(
@@ -591,9 +584,15 @@ impl AccountsView {
                         .on_click(cx.listener(|this, _, _, cx| this.disconnect_youtube(cx))),
                 );
             actions.push(
-                crate::ui::menu(menu_id, trigger, items, window, cx)
-                    .anchor(Anchor::TopRight)
-                    .into_any_element(),
+                crate::ui::overflow_menu(
+                    "youtube-actions",
+                    course2md::tr!("账号操作"),
+                    course2md::tr!("{} 操作", course2md::tr!("YouTube 账号")),
+                    items,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         Resource {
@@ -929,12 +928,7 @@ impl AccountsView {
             .when_some(primary, |dialog, primary| dialog.action(primary))
             .dismiss_on_scrim(false)
             .modal(open)
-            .on_dismiss({
-                let this = cx.weak_entity();
-                move |_, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_youtube_dialog(cx));
-                }
-            })
+            .on_dismiss(crate::weak_dismiss(cx, Self::close_youtube_dialog))
             .into_any_element()
     }
 

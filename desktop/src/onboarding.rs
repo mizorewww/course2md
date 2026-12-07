@@ -416,43 +416,59 @@ impl Desktop {
 
     /// Checks the form against the service. A typed key first reaches the vault
     /// off the UI thread, and the check starts again once the draft carries it.
+    /// If the user typed a new API key in the onboarding service form, stores it in the
+    /// vault, commits the service draft, and runs `then`; returns `true` when started.
+    fn store_setup_secret_then(
+        &mut self,
+        purpose: ServicePurpose,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let service = self.onboarding.service(purpose);
+        let key = service.form.typed_key(cx);
+        if key.trim().is_empty() {
+            return false;
+        }
+        let draft = service.form.current_draft(cx);
+        self.store_form_secret(
+            FormOwner::Setup(purpose),
+            draft,
+            Secret::new(key),
+            |this, draft, reference| {
+                this.preferences
+                    .commit_service_draft(draft, Some(reference))
+            },
+            move |this, committed, window, cx| {
+                if committed.is_ok() {
+                    this.onboarding.service(purpose).form.clear_key(window, cx);
+                }
+                if this
+                    .commit_setup_draft(purpose, committed, window, cx)
+                    .is_some()
+                {
+                    then(this, window, cx);
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        cx.notify();
+        true
+    }
+
     fn start_setup_test(
         &mut self,
         purpose: ServicePurpose,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let owner = FormOwner::Setup(purpose);
         let service = self.onboarding.service(purpose);
         if service.running.is_some() || service.form.vault_busy {
             return;
         }
-        let key = service.form.typed_key(cx);
-        if !key.trim().is_empty() {
-            let draft = service.form.current_draft(cx);
-            self.store_form_secret(
-                owner,
-                draft,
-                Secret::new(key),
-                |this, draft, reference| {
-                    this.preferences
-                        .commit_service_draft(draft, Some(reference))
-                },
-                move |this, committed, window, cx| {
-                    if committed.is_ok() {
-                        this.onboarding.service(purpose).form.clear_key(window, cx);
-                    }
-                    if this
-                        .commit_setup_draft(purpose, committed, window, cx)
-                        .is_some()
-                    {
-                        this.start_setup_test(purpose, window, cx);
-                    }
-                    cx.notify();
-                },
-                cx,
-            );
-            cx.notify();
+        if self.store_setup_secret_then(purpose, cx, move |this, window, cx| {
+            this.start_setup_test(purpose, window, cx);
+        }) {
             return;
         }
         let Some(config) = self.commit_setup_form(purpose, window, cx) else {
@@ -526,7 +542,6 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let owner = FormOwner::Setup(purpose);
         let service = self.onboarding.service(purpose);
         if service.running.is_some() || service.form.vault_busy {
             return;
@@ -534,34 +549,12 @@ impl Desktop {
         if let Some(version) = service.pending_version.clone() {
             return self.finish_setup_service(purpose, version, window, cx);
         }
-        let key = service.form.typed_key(cx);
-        if !key.trim().is_empty() {
-            let draft = service.form.current_draft(cx);
-            self.store_form_secret(
-                owner,
-                draft,
-                Secret::new(key),
-                |this, draft, reference| {
-                    this.preferences
-                        .commit_service_draft(draft, Some(reference))
-                },
-                move |this, committed, window, cx| {
-                    if committed.is_ok() {
-                        this.onboarding.service(purpose).form.clear_key(window, cx);
-                    }
-                    if this
-                        .commit_setup_draft(purpose, committed, window, cx)
-                        .is_some()
-                    {
-                        this.continue_setup_service(purpose, window, cx);
-                    }
-                    cx.notify();
-                },
-                cx,
-            );
-            cx.notify();
+        if self.store_setup_secret_then(purpose, cx, move |this, window, cx| {
+            this.continue_setup_service(purpose, window, cx);
+        }) {
             return;
         }
+        let service = self.onboarding.service(purpose);
         if service.unchanged(cx) {
             let Some(version) = service.original.clone() else {
                 return;
@@ -1300,105 +1293,91 @@ impl Desktop {
                     ),
             );
         }
-        let inline_notice = || {
-            supporting_info(id("notice"), service_test::test_notice())
-                .w_auto()
-                .flex_1()
-                .min_w(rem(200.))
-        };
-        if service.evidence.is_empty() {
-            return Some(
-                view.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_x(rem(12.))
-                        .gap_y(rem(8.))
-                        .child(
-                            material_button(id("recheck"), ButtonVariant::Outlined)
-                                .tone(ButtonTone::Accent)
-                                .icon(symbols::science())
-                                .child(course2md::tr!("检查配置"))
-                                .disabled(service.busy())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.start_setup_test(purpose, window, cx)
-                                })),
-                        )
-                        .child(inline_notice()),
-                ),
-            );
-        }
-        let results =
-            service
-                .evidence
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (kind, evidence))| {
-                    let status = if evidence.outcome == TestOutcome::Passed {
-                        AsyncStatus::Success(course2md::tr!("{}测试通过", kind.label()).into())
-                    } else {
-                        AsyncStatus::Failed(evidence.message.clone().into())
-                    };
-                    ui::async_status(id(&format!("result-{index}")), &status, None, cx)
-                });
-        let results: Vec<_> = results.collect();
-        let details = service
+        let has_evidence = !service.evidence.is_empty();
+        let results: Vec<_> = service
             .evidence
             .iter()
-            .flat_map(|(_, evidence)| evidence.details.iter().cloned())
-            .collect::<Vec<_>>()
-            .join("\n");
+            .enumerate()
+            .filter_map(|(index, (kind, evidence))| {
+                let status = if evidence.outcome == TestOutcome::Passed {
+                    AsyncStatus::Success(course2md::tr!("{}测试通过", kind.label()).into())
+                } else {
+                    AsyncStatus::Failed(evidence.message.clone().into())
+                };
+                ui::async_status(id(&format!("result-{index}")), &status, None, cx)
+            })
+            .collect();
         let open = service.details_open;
+        let action_bar = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .flex_wrap()
+            .gap_x(rem(12.))
+            .gap_y(rem(8.))
+            .child(
+                material_button(id("recheck"), ButtonVariant::Outlined)
+                    .tone(ButtonTone::Accent)
+                    .icon(if has_evidence {
+                        symbols::refresh()
+                    } else {
+                        symbols::science()
+                    })
+                    .child(if has_evidence {
+                        course2md::tr!("重新检查")
+                    } else {
+                        course2md::tr!("检查配置")
+                    })
+                    .disabled(service.busy())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_setup_test(purpose, window, cx)
+                    })),
+            )
+            .when(has_evidence, |row| {
+                row.child(
+                    material_button(id("details"), ButtonVariant::Text)
+                        .icon(if open {
+                            symbols::keyboard_arrow_up()
+                        } else {
+                            symbols::info()
+                        })
+                        .child(if open {
+                            course2md::tr!("收起检查详情")
+                        } else {
+                            course2md::tr!("检查详情")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let service = this.onboarding.service_mut(purpose);
+                            service.details_open = !service.details_open;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                supporting_info(id("notice"), service_test::test_notice())
+                    .w_auto()
+                    .flex_1()
+                    .min_w(rem(200.)),
+            );
         let view = view
             .children(results)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_x(rem(12.))
-                    .gap_y(rem(8.))
-                    .child(
-                        material_button(id("recheck"), ButtonVariant::Outlined)
-                            .tone(ButtonTone::Accent)
-                            .icon(symbols::refresh())
-                            .child(course2md::tr!("重新检查"))
-                            .disabled(service.busy())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_setup_test(purpose, window, cx)
-                            })),
-                    )
-                    .child(
-                        material_button(id("details"), ButtonVariant::Text)
-                            .icon(if open {
-                                symbols::keyboard_arrow_up()
-                            } else {
-                                symbols::info()
-                            })
-                            .child(if open {
-                                course2md::tr!("收起检查详情")
-                            } else {
-                                course2md::tr!("检查详情")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let service = this.onboarding.service_mut(purpose);
-                                service.details_open = !service.details_open;
-                                cx.notify();
-                            })),
-                    )
-                    .child(inline_notice()),
-            )
-            .child(motion::disclosure(
-                id("details-content"),
-                open,
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .child(TileScale::Regular.support(id("details-text"), details)),
-            ));
+            .child(action_bar)
+            .when(has_evidence, |view| {
+                let details = service
+                    .evidence
+                    .iter()
+                    .flat_map(|(_, evidence)| evidence.details.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                view.child(motion::disclosure(
+                    id("details-content"),
+                    open,
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(TileScale::Regular.support(id("details-text"), details)),
+                ))
+            });
         Some(view)
     }
 

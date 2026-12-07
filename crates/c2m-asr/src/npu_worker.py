@@ -1,3 +1,4 @@
+import hmac
 import http.server
 import json
 import sys
@@ -15,8 +16,14 @@ except ImportError as e:
 model_arg = sys.argv[1]
 port = int(sys.argv[2])  # Rust 侧永远显式传参（free_port 动态分配）
 device = sys.argv[3]
-# 会话令牌：本机任意进程不应能中断转写或占用推理（127.0.0.1 不等于可信）
-token = sys.argv[4]
+# 会话令牌通过环境变量传递（不出现在命令行参数中），读取后立即移除
+token = os.environ.pop("C2M_NPU_AUTH_TOKEN", "")
+if not token:
+    sys.stderr.write("错误 / Error: 缺少会话令牌 / missing C2M_NPU_AUTH_TOKEN\n")
+    sys.exit(1)
+allowed_root_raw = os.environ.pop("C2M_NPU_ALLOWED_ROOT", "")
+allowed_root = os.path.realpath(allowed_root_raw) if allowed_root_raw else ""
+MAX_REQUEST_BYTES = 65536
 
 model_path = model_arg
 if not os.path.isdir(model_path):
@@ -78,42 +85,67 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
-        if token and self.headers.get("X-Auth-Token") != token:
+        provided = self.headers.get("X-Auth-Token", "")
+        if not hmac.compare_digest(provided, token):
             self.send_response(403)
             self.end_headers()
             return
         if self.path == "/shutdown":
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b'{"status":"bye"}')
+            self._send_json(200, {"status": "bye"})
             import threading
             threading.Thread(target=lambda: (time.sleep(0.05), os._exit(0))).start()
             return
 
-        n = int(self.headers.get("Content-Length", 0))
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid Content-Length"})
+            return
+        if n < 0 or n > MAX_REQUEST_BYTES:
+            self._send_json(413 if n > MAX_REQUEST_BYTES else 400, {"error": "request body too large"})
+            return
+
         body = self.rfile.read(n)
         try:
             req = json.loads(body)
+            if not isinstance(req, dict):
+                self._send_json(400, {"error": "invalid request payload"})
+                return
             # Rust 侧只走 path 分支（chunk 已切好落盘），不再支持 base64 内嵌
             wav_path = req.get("path")
-            with wave.open(wav_path, "rb") as wf:
+            if not isinstance(wav_path, str) or not wav_path:
+                self._send_json(400, {"error": "invalid wav path"})
+                return
+            resolved = os.path.realpath(wav_path)
+            if not resolved.lower().endswith(".wav") or not os.path.isfile(resolved):
+                self._send_json(400, {"error": "invalid wav path"})
+                return
+            if allowed_root:
+                try:
+                    inside = os.path.commonpath([allowed_root, resolved]) == allowed_root
+                except ValueError:
+                    inside = False
+                if not inside:
+                    self._send_json(400, {"error": "wav path outside allowed directory"})
+                    return
+            with wave.open(resolved, "rb") as wf:
                 frames = wf.readframes(wf.getnframes())
                 samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
             res = pipe.generate(samples.tolist(), gen_cfg)
             text = res.texts[0].strip() if res.texts else ""
-            resp = json.dumps({"text": text}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(resp)
+            self._send_json(200, {"text": text})
         except Exception as e:
-            err_resp = json.dumps({"error": str(e)}).encode("utf-8")
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(err_resp)
+            self._send_json(500, {"error": str(e)})
 
 server = http.server.HTTPServer(("127.0.0.1", port), Handler)
 sys.stderr.write("[NPU] 监听 http://127.0.0.1:" + str(port) + "\n")

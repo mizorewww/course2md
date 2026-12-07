@@ -50,7 +50,8 @@ def api(method, path, body=None):
 def git(*args):
     result = subprocess.run(["git", *args], capture_output=True, text=True)
     if result.returncode:
-        sys.exit(f"::error::git {args[0]} failed: {result.stderr.strip()}")
+        stderr = result.stderr.replace(TOKEN, "***").strip()
+        sys.exit(f"::error::git {args[0]} failed: {stderr}")
     return result.stdout
 
 

@@ -148,20 +148,46 @@ pub fn asset(path: &str) -> Option<Cow<'static, [u8]>> {
         b'i' => false,
         _ => return None,
     };
-    let hex = &name[1..];
-    let bytes = (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
-        .collect::<Option<Vec<_>>>()?;
-    let latex = String::from_utf8(bytes).ok()?;
-    let svg = c2m_artifact::math::typeset(&latex, display)?.svg;
+    if let Some((index, count)) = slice
+        && index >= count
+    {
+        return None;
+    }
+    let base_key = slice.map(|_| format!("{ASSET_PREFIX}{name}.svg"));
+    let cached_base = base_key.as_deref().and_then(|key| {
+        CACHE
+            .lock()
+            .ok()?
+            .svgs
+            .get(key)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok().map(str::to_owned))
+    });
+    let (base_svg, base_was_cached) = match cached_base {
+        Some(svg) => (svg, true),
+        None => {
+            let hex = &name[1..];
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+                .collect::<Option<Vec<_>>>()?;
+            let latex = String::from_utf8(bytes).ok()?;
+            (c2m_artifact::math::typeset(&latex, display)?.svg, false)
+        }
+    };
     let svg = match slice {
-        Some((index, count)) if index < count => slice_svg(&svg, index, count)?,
-        Some(_) => return None,
-        None => svg,
+        Some((index, count)) => slice_svg(&base_svg, index, count)?,
+        None => base_svg.clone(),
     };
     let mut cache = CACHE.lock().ok()?;
     cache.reset_if_full();
+    if let Some(base_key) = base_key
+        && !base_was_cached
+        && cache.svgs.len() + 1 < CACHE_LIMIT
+    {
+        cache
+            .svgs
+            .insert(SharedString::from(base_key), base_svg.into_bytes().into());
+    }
     cache
         .svgs
         .insert(SharedString::from(path.to_owned()), svg.as_bytes().into());

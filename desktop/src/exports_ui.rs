@@ -129,21 +129,27 @@ impl NoteExports {
     }
 
     /// What the last export of `course` came to, with its actions; none while there is none.
-    pub(crate) fn feedback(&self, course: &Course, cx: &mut Context<Self>) -> Option<Div> {
-        let feedback = self.state.feedback.get(&course.dir)?.clone();
+    /// Reads via `Entity::read` during render so calling it never invalidates entity caches.
+    pub(crate) fn feedback(exports: &Entity<Self>, course: &Course, cx: &App) -> Option<Div> {
+        let this = exports.read(cx);
+        let feedback = this.state.feedback.get(&course.dir)?.clone();
+        let exporting = this.exporting();
         let id = format!("export-feedback:{}", course.dir.display());
         let child = |name: &str| SharedString::from(format!("{id}:{name}"));
         let source = course.dir.clone();
+        let dismiss_exports = exports.clone();
         let dismiss_label = course2md::tr!("关闭这份笔记的导出提示");
         let dismiss = ui::tip_button(
             child("dismiss"),
             symbols::close(),
             dismiss_label,
             |button| {
-                button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.state.feedback.remove(&source);
-                    cx.notify();
-                }))
+                button.on_click(move |_, _, cx| {
+                    dismiss_exports.update(cx, |this, cx| {
+                        this.state.feedback.remove(&source);
+                        cx.notify();
+                    });
+                })
             },
         );
         Some(match feedback.result {
@@ -174,6 +180,7 @@ impl NoteExports {
             }
             Err(error) => {
                 let retry = course.dir.clone();
+                let retry_exports = exports.clone();
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -196,12 +203,15 @@ impl NoteExports {
                                     .tone(ButtonTone::Accent)
                                     .icon(symbols::refresh())
                                     .child(course2md::tr!("重试导出"))
-                                    .disabled(self.exporting())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(course) = this.courses.get(&retry).cloned() {
-                                            this.export(course, feedback.format, window, cx);
-                                        }
-                                    })),
+                                    .disabled(exporting)
+                                    .on_click(move |_, window, cx| {
+                                        retry_exports.update(cx, |this, cx| {
+                                            if let Some(course) = this.courses.get(&retry).cloned()
+                                            {
+                                                this.export(course, feedback.format, window, cx);
+                                            }
+                                        });
+                                    }),
                             )
                             .child(dismiss),
                     )
