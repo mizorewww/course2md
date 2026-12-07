@@ -906,8 +906,9 @@ impl Desktop {
         self.storage_ui
             .location_checks
             .begin(generation, &locations);
+        let scan_cache = self.records.read(cx).scan_cache.clone();
         let task = desktop_store::locations::scan_locations(locations, move |location| {
-            let scan = notes::scan_library(&location.root);
+            let scan = notes::scan_library_cached(&location.root, &scan_cache);
             let organization = organize::Library::load(&location.root);
             let cache =
                 desktop_store::library::LibraryViewCache::inspect(location, scan.as_ref().ok());

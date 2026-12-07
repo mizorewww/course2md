@@ -3,7 +3,7 @@
 //! entity that every page reads.
 use crate::{
     library::LibraryState,
-    notes::Course,
+    notes::{Course, ScanCache},
     workspace::{Draft, LibraryLocation, TaskRecord, Workspace},
 };
 use std::{
@@ -31,11 +31,16 @@ pub struct Records {
     /// The workspace record, when it could be read.
     pub workspace: Option<Workspace>,
     pub library: LibraryState,
+    pub scan_cache: ScanCache,
 }
 
 impl Records {
     pub fn new(workspace: Option<Workspace>, library: LibraryState) -> Self {
-        Self { workspace, library }
+        Self {
+            workspace,
+            library,
+            scan_cache: ScanCache::new(),
+        }
     }
 
     /// The current input form.

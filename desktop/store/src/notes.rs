@@ -5,8 +5,9 @@ use anyhow::{Context, Result};
 use c2m_artifact::artifact;
 use c2m_protocol::progress::Done;
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
@@ -92,23 +93,163 @@ pub struct LibraryScan {
     pub newer: Vec<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirStamp {
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoteStamp {
+    manifest: FileStamp,
+    meta: Option<FileStamp>,
+    document: FileStamp,
+    frames_dir: Option<DirStamp>,
+}
+
+#[derive(Clone)]
+struct CachedNote {
+    stamp: NoteStamp,
+    course: Course,
+}
+
+/// Incremental mtime+size cache for [`scan_library_cached`], keyed by note folder.
+/// Unchanged notes are reused without re-reading JSON or scanning frame files.
+#[derive(Clone, Default)]
+pub struct ScanCache {
+    entries: Arc<Mutex<HashMap<PathBuf, CachedNote>>>,
+}
+
+impl ScanCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn is_plain_not_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn file_stamp_from_meta(meta: &std::fs::Metadata) -> Option<FileStamp> {
+    if !meta.file_type().is_file() || !is_plain_not_reparse(meta) {
+        return None;
+    }
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+fn optional_file_stamp(path: &Path) -> Option<Option<FileStamp>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => file_stamp_from_meta(&meta).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+fn optional_dir_stamp(path: &Path) -> Option<Option<DirStamp>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() && is_plain_not_reparse(&meta) => {
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino()
+            };
+            Some(Some(DirStamp {
+                modified: meta.modified().ok(),
+                #[cfg(unix)]
+                ino,
+            }))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        _ => None,
+    }
+}
+
+fn note_stamp(dir: &Path, manifest_meta: &std::fs::Metadata) -> Option<NoteStamp> {
+    let manifest = file_stamp_from_meta(manifest_meta)?;
+    let document =
+        file_stamp_from_meta(&std::fs::symlink_metadata(dir.join("document.json")).ok()?)?;
+    let meta = optional_file_stamp(&dir.join("meta.json"))?;
+    let frames_dir = optional_dir_stamp(&dir.join("frames"))?;
+    Some(NoteStamp {
+        manifest,
+        meta,
+        document,
+        frames_dir,
+    })
+}
+
+fn course_is_cacheable(course: &Course) -> bool {
+    let Some(manifest) = &course.manifest else {
+        return false;
+    };
+    manifest.document == "document.json"
+        && manifest
+            .frames
+            .iter()
+            .all(|frame| Path::new(&frame.image).parent() == Some(Path::new("frames")))
+}
+
 fn note_course(dir: &Path) -> Result<Course> {
     let manifest = artifact::read_manifest(&dir.join("manifest.json")).map_err(newer)?;
+    let canonical_dir = dir.canonicalize().map_err(anyhow::Error::from)?;
     anyhow::ensure!(
-        artifact::safe_asset_path(dir, &manifest.document).is_ok_and(|path| path.is_file()),
+        artifact::safe_asset_path_under_canonical(&canonical_dir, &manifest.document)
+            .is_ok_and(|path| path.is_file()),
         body_unreadable()
     );
-    let images = manifest
-        .frames
-        .iter()
-        .filter_map(|frame| artifact::safe_asset_path(dir, &frame.image).ok())
-        .collect::<Vec<_>>();
+    let mut slides = 0usize;
+    let mut thumbnail = None;
+    let mut verified_dirs = HashSet::new();
+    for frame in &manifest.frames {
+        if artifact::safe_asset_path_under_canonical_cached(
+            &canonical_dir,
+            &frame.image,
+            &mut verified_dirs,
+        )
+        .is_ok()
+        {
+            slides += 1;
+            if thumbnail.is_none() {
+                thumbnail = Some(dir.join(&frame.image));
+            }
+        }
+    }
     Ok(Course {
         dir: dir.to_path_buf(),
         title: manifest.title.clone(),
         modified: SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(manifest.created_at_ms),
-        slides: images.len(),
-        thumbnail: images.into_iter().next(),
+        slides,
+        thumbnail,
         manifest: Some(manifest),
         warning: None,
         duration: note_duration(dir),
@@ -144,7 +285,15 @@ pub fn recover_library(root: &Path) -> Vec<artifact::NoteAttention> {
         .flatten();
     for entry in entries {
         if entry.file_type().is_dir() {
-            attention.extend(artifact::recover_folder(entry.path()));
+            if entry
+                .path()
+                .join(".course2md")
+                .join("swap")
+                .symlink_metadata()
+                .is_ok()
+            {
+                attention.extend(artifact::recover_folder(entry.path()));
+            }
         } else if entry.path_is_symlink() {
             // A linked note is replaced where its link points, which the walk
             // does not follow; while it is moved aside the link points nowhere.
@@ -161,6 +310,16 @@ fn record_attention(scan: &mut LibraryScan, attention: artifact::NoteAttention) 
 }
 
 pub fn scan_library(root: &Path) -> Result<LibraryScan> {
+    scan_library_impl(root, None)
+}
+
+/// Scans `root`, reusing unchanged notes from `cache` when their manifest,
+/// document, metadata and `frames/` directory stamps have not changed.
+pub fn scan_library_cached(root: &Path, cache: &ScanCache) -> Result<LibraryScan> {
+    scan_library_impl(root, Some(cache))
+}
+
+fn scan_library_impl(root: &Path, cache: Option<&ScanCache>) -> Result<LibraryScan> {
     let mut scan = LibraryScan {
         courses: Vec::new(),
         issues: Vec::new(),
@@ -168,8 +327,25 @@ pub fn scan_library(root: &Path) -> Result<LibraryScan> {
         newer: Vec::new(),
     };
     if !root.exists() {
+        if let Some(cache) = cache {
+            let mut entries = c2m_process::runtime::lock_recover(&cache.entries);
+            entries.retain(|path, _| !path.starts_with(root));
+        }
         return Ok(scan);
     }
+    // Snapshot cached entries under `root` once so filesystem work runs lock-free.
+    let mut prior: HashMap<PathBuf, CachedNote> = cache
+        .map(|cache| {
+            let entries = c2m_process::runtime::lock_recover(&cache.entries);
+            entries
+                .iter()
+                .filter(|(path, _)| path.starts_with(root))
+                .map(|(path, entry)| (path.clone(), entry.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut updated: HashMap<PathBuf, CachedNote> = HashMap::new();
+    let mut seen_notes: HashSet<PathBuf> = HashSet::new();
     // Single-pass walk: `recover_folder(dir)` completes any interrupted note swap
     // in `dir` before `WalkDir` reads `dir`'s child entries on the next iteration.
     let mut walk = walkdir::WalkDir::new(root)
@@ -191,8 +367,15 @@ pub fn scan_library(root: &Path) -> Result<LibraryScan> {
         };
         let dir = entry.path();
         if entry.file_type().is_dir() {
-            for item in artifact::recover_folder(dir) {
-                record_attention(&mut scan, item);
+            if dir
+                .join(".course2md")
+                .join("swap")
+                .symlink_metadata()
+                .is_ok()
+            {
+                for item in artifact::recover_folder(dir) {
+                    record_attention(&mut scan, item);
+                }
             }
         } else if entry.path_is_symlink()
             && let Some(item) = artifact::note_attention(dir)
@@ -202,9 +385,48 @@ pub fn scan_library(root: &Path) -> Result<LibraryScan> {
         if !entry.file_type().is_dir() || entry.depth() == 0 {
             continue;
         }
-        if dir.join("manifest.json").is_file() {
+        let manifest_path = dir.join("manifest.json");
+        let manifest_meta = std::fs::symlink_metadata(&manifest_path).ok();
+        let is_manifest_file = manifest_meta.as_ref().is_some_and(|meta| {
+            if meta.file_type().is_symlink() {
+                manifest_path.is_file()
+            } else {
+                meta.file_type().is_file()
+            }
+        });
+        if is_manifest_file {
+            if cache.is_some()
+                && let Some(meta) = manifest_meta.as_ref()
+                && let Some(stamp) = note_stamp(dir, meta)
+                && let Some(cached) = prior.remove(dir)
+                && cached.stamp == stamp
+            {
+                let dir_buf = dir.to_path_buf();
+                seen_notes.insert(dir_buf.clone());
+                scan.courses.push(cached.course.clone());
+                updated.insert(dir_buf, cached);
+                walk.skip_current_dir();
+                continue;
+            }
             match note_course(dir) {
-                Ok(course) => scan.courses.push(course),
+                Ok(course) => {
+                    if cache.is_some()
+                        && course_is_cacheable(&course)
+                        && let Some(meta) = manifest_meta.as_ref()
+                        && let Some(stamp) = note_stamp(dir, meta)
+                    {
+                        let dir_buf = dir.to_path_buf();
+                        seen_notes.insert(dir_buf.clone());
+                        updated.insert(
+                            dir_buf,
+                            CachedNote {
+                                stamp,
+                                course: course.clone(),
+                            },
+                        );
+                    }
+                    scan.courses.push(course);
+                }
                 Err(error) => {
                     if error.is::<NewerSchema>() {
                         scan.newer.push(dir.to_path_buf());
@@ -227,6 +449,15 @@ pub fn scan_library(root: &Path) -> Result<LibraryScan> {
             ));
             walk.skip_current_dir();
         }
+    }
+    if let Some(cache) = cache {
+        const MAX_CACHE_ENTRIES: usize = 16_384;
+        let mut entries = c2m_process::runtime::lock_recover(&cache.entries);
+        entries.retain(|path, _| !path.starts_with(root) || seen_notes.contains(path));
+        if entries.len() + updated.len() > MAX_CACHE_ENTRIES {
+            entries.clear();
+        }
+        entries.extend(updated);
     }
     scan.courses.sort_by_key(|c| std::cmp::Reverse(c.modified));
     Ok(scan)
@@ -368,14 +599,15 @@ pub fn read_preview(mut course: Course) -> Result<Preview> {
             artifact::read_manifest(&course.dir.join("manifest.json")).context(body_unreadable())?
         }
     };
+    let canonical_dir = course.dir.canonicalize().context(body_unreadable())?;
     let document: artifact::Document = serde_json::from_slice(&std::fs::read(
-        artifact::safe_asset_path(&course.dir, &manifest.document)?,
+        artifact::safe_asset_path_under_canonical(&canonical_dir, &manifest.document)?,
     )?)?;
     anyhow::ensure!(
         document.schema == 1 && artifact::has_readable_body(&document.sections),
         body_unreadable()
     );
-    let markdown = artifact::safe_asset_path(&course.dir, &manifest.markdown)
+    let markdown = artifact::safe_asset_path_under_canonical(&canonical_dir, &manifest.markdown)
         .and_then(|path| Ok(std::fs::read_to_string(path)?))
         .unwrap_or_else(|_| {
             c2m_artifact::render::render_markdown(&document.meta, &document.sections)
@@ -404,11 +636,29 @@ pub fn read_preview(mut course: Course) -> Result<Preview> {
         }
     }
     let mut issues = course.warning.clone().into_iter().collect::<Vec<_>>();
-    if artifact::validate_note(&course.dir, &manifest).is_err() {
+    if artifact::validate_note_with_document(&course.dir, &manifest, &document).is_err() {
         issues.push(c2m_i18n::tr!("部分笔记文件缺失或已改动，先显示能读到的内容。").into());
     }
+    let mut verified_dirs = HashSet::new();
+    let mut frame_paths: HashMap<&str, Option<PathBuf>> =
+        HashMap::with_capacity(manifest.frames.len());
     for frame in &manifest.frames {
-        if artifact::safe_asset_path(&course.dir, &frame.image).is_err() {
+        let valid = match frame_paths.get(frame.image.as_str()) {
+            Some(entry) => entry.is_some(),
+            None => {
+                let resolved = artifact::safe_asset_path_under_canonical_cached(
+                    &canonical_dir,
+                    &frame.image,
+                    &mut verified_dirs,
+                )
+                .ok()
+                .map(|_| course.dir.join(&frame.image));
+                let ok = resolved.is_some();
+                frame_paths.insert(frame.image.as_str(), resolved);
+                ok
+            }
+        };
+        if !valid {
             issues.push(c2m_i18n::tr!(
                 "{} 的截图无法读取",
                 c2m_artifact::render::fmt_ts(frame.t)
@@ -422,10 +672,9 @@ pub fn read_preview(mut course: Course) -> Result<Preview> {
             seconds: Some(section.t),
         });
         if !section.image.is_empty()
-            && manifest.frames.iter().any(|f| f.image == section.image)
-            && let Ok(path) = artifact::safe_asset_path(&course.dir, &section.image)
+            && let Some(Some(path)) = frame_paths.get(section.image.as_str())
         {
-            blocks.push(PreviewBlock::Image(path));
+            blocks.push(PreviewBlock::Image(path.clone()));
         }
         for (paragraph_index, paragraph) in section.speech.iter().enumerate() {
             if !paragraph.text.trim().is_empty() {
@@ -919,5 +1168,133 @@ mod tests {
         assert_eq!(without_image_references("text\n"), "text\n");
         assert_eq!(without_image_references("a\r\n\r\nb\r\n"), "a\r\n\r\nb\r\n");
         assert_eq!(without_image_references("no newline"), "no newline");
+    }
+
+    fn course_summary_tuple(
+        course: &Course,
+    ) -> (
+        PathBuf,
+        String,
+        SystemTime,
+        usize,
+        Option<PathBuf>,
+        Option<f64>,
+        Option<String>,
+    ) {
+        (
+            course.dir.clone(),
+            course.title.clone(),
+            course.modified,
+            course.slides,
+            course.thumbnail.clone(),
+            course.duration,
+            course.manifest.as_ref().map(|m| m.task_id.clone()),
+        )
+    }
+
+    #[test]
+    fn scan_cache_reuses_unchanged_notes_and_invalidates_on_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let note = published_note(root.path(), 1, &[10., 20.], Default::default());
+        let cache = ScanCache::new();
+        let uncached = scan_library(root.path()).unwrap();
+        let cold = scan_library_cached(root.path(), &cache).unwrap();
+        let warm = scan_library_cached(root.path(), &cache).unwrap();
+        let summarize = |scan: &LibraryScan| {
+            scan.courses
+                .iter()
+                .map(course_summary_tuple)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(summarize(&cold), summarize(&uncached));
+        assert_eq!(summarize(&warm), summarize(&uncached));
+        assert_eq!(warm.courses[0].slides, 2);
+
+        // Deleting a frame invalidates via frames/ directory mtime.
+        std::fs::remove_file(note.dir.join("frames/frame-1.png")).unwrap();
+        let after_frame_del = scan_library_cached(root.path(), &cache).unwrap();
+        assert_eq!(after_frame_del.courses[0].slides, 1);
+
+        // Updating meta.json invalidates duration.
+        std::fs::write(note.dir.join("meta.json"), br#"{"duration":123.5}"#).unwrap();
+        let after_meta = scan_library_cached(root.path(), &cache).unwrap();
+        assert_eq!(after_meta.courses[0].duration, Some(123.5));
+
+        // Deleting document.json invalidates and reports the damaged note.
+        std::fs::remove_file(note.dir.join("document.json")).unwrap();
+        let after_doc_del = scan_library_cached(root.path(), &cache).unwrap();
+        assert!(after_doc_del.courses.is_empty());
+        assert_eq!(after_doc_del.issues.len(), 1);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_scan_library_150x100() {
+        let root = tempfile::tempdir().unwrap();
+        let frame_bytes = b"synthetic-frame-bytes";
+        for n in 0..150usize {
+            let dir = root.path().join(format!("note-{n:03}"));
+            let frames_dir = dir.join("frames");
+            std::fs::create_dir_all(&frames_dir).unwrap();
+            let mut frames = Vec::with_capacity(100);
+            for f in 0..100usize {
+                let rel = format!("frames/frame-{f:03}.jpg");
+                std::fs::write(dir.join(&rel), frame_bytes).unwrap();
+                frames.push(c2m_core::timeline::FrameEvent {
+                    t: f as f64 * 10.0,
+                    image: rel,
+                });
+            }
+            let manifest = artifact::Manifest {
+                schema: artifact::MANIFEST_SCHEMA,
+                task_id: format!("task-{n}"),
+                course_id: format!("course-{n}"),
+                source_id: format!("source-{n}"),
+                title: format!("Lecture {n}"),
+                created_at_ms: 1_700_000_000_000 + n as u64,
+                document: "document.json".into(),
+                markdown: "course.md".into(),
+                frames,
+                assets: Vec::new(),
+                outputs: Vec::new(),
+                outcomes: Default::default(),
+                partial: false,
+                publication: String::new(),
+                version_id: String::new(),
+                revision: 0,
+            };
+            std::fs::write(
+                dir.join("manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            std::fs::write(dir.join("document.json"), br#"{"schema":1}"#).unwrap();
+            std::fs::write(dir.join("meta.json"), br#"{"duration":3600.0}"#).unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        let uncached = scan_library(root.path()).unwrap();
+        let uncached_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let cache = ScanCache::new();
+        let t1 = std::time::Instant::now();
+        let cold = scan_library_cached(root.path(), &cache).unwrap();
+        let cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = std::time::Instant::now();
+        let warm = scan_library_cached(root.path(), &cache).unwrap();
+        let warm_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let summarize = |scan: &LibraryScan| {
+            scan.courses
+                .iter()
+                .map(course_summary_tuple)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(uncached.courses.len(), 150);
+        assert_eq!(summarize(&cold), summarize(&uncached));
+        assert_eq!(summarize(&warm), summarize(&uncached));
+        eprintln!(
+            "AFTER scan_library (150x100): uncached={uncached_ms:.2}ms cached_cold={cold_ms:.2}ms cached_warm={warm_ms:.2}ms"
+        );
     }
 }

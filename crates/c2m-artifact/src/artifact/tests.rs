@@ -1818,3 +1818,52 @@ fn repeated_before_deleting_old_errors_never_deadlock_future_publications() {
             .contains("Final body")
     );
 }
+
+#[test]
+fn safe_asset_path_under_canonical_rejects_traversal_and_symlink_escapes() {
+    let root = tempfile::tempdir().unwrap();
+    let note = root.path().join("note");
+    let outside = root.path().join("outside");
+    std::fs::create_dir_all(note.join("frames")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(note.join("frames/a.jpg"), b"ok").unwrap();
+    std::fs::write(outside.join("secret.txt"), b"no").unwrap();
+
+    let canonical_note = note.canonicalize().unwrap();
+    let mut verified_dirs = std::collections::HashSet::new();
+    assert_eq!(
+        safe_asset_path_under_canonical_cached(&canonical_note, "frames/a.jpg", &mut verified_dirs)
+            .unwrap(),
+        canonical_note.join("frames/a.jpg")
+    );
+    assert!(verified_dirs.contains(Path::new("frames")));
+    assert!(safe_asset_path_under_canonical(&canonical_note, "").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "../outside/secret.txt").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "/etc/passwd").is_err());
+    assert!(safe_asset_path_under_canonical(&canonical_note, "frames/missing.jpg").is_err());
+
+    #[cfg(unix)]
+    {
+        // File symlink escaping outside note must be rejected even when parent dir is cached.
+        std::os::unix::fs::symlink(outside.join("secret.txt"), note.join("frames/escape.jpg"))
+            .unwrap();
+        assert!(
+            safe_asset_path_under_canonical_cached(
+                &canonical_note,
+                "frames/escape.jpg",
+                &mut verified_dirs
+            )
+            .is_err()
+        );
+        // Directory symlink escaping outside note must be rejected.
+        std::os::unix::fs::symlink(&outside, note.join("linked")).unwrap();
+        assert!(safe_asset_path_under_canonical(&canonical_note, "linked/secret.txt").is_err());
+        // Symlink staying inside the note remains allowed.
+        std::os::unix::fs::symlink(note.join("frames/a.jpg"), note.join("frames/alias.jpg"))
+            .unwrap();
+        assert_eq!(
+            safe_asset_path_under_canonical(&canonical_note, "frames/alias.jpg").unwrap(),
+            canonical_note.join("frames/a.jpg")
+        );
+    }
+}
