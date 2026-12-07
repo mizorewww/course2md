@@ -1012,9 +1012,11 @@ fn a_crash_puts_back_the_note_that_was_in_place_not_a_stuck_older_copy() {
     let before = snapshot(&library.note);
     // Make the stuck copy the newest thing in the swap folder, as deleting the
     // rest of it does.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::create_dir(stuck.join("touched")).unwrap();
-    std::fs::remove_dir(stuck.join("touched")).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::open(&stuck)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     crash_at(FailPoint::BetweenRenames);
     let error = library
         .publish(&library.target("note-c"), "Body C", "")
@@ -1055,9 +1057,22 @@ fn only_the_copy_named_live_is_ever_put_back() {
             .is_err()
     );
     // A copy an earlier replacement left, newer than the copy of B.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::create_dir_all(swap.join("old-earlier/frames")).unwrap();
-    std::fs::write(swap.join("old-earlier/manifest.json"), b"{}").unwrap();
+    let earlier = swap.join("old-earlier");
+    std::fs::create_dir_all(earlier.join("frames")).unwrap();
+    let earlier_manifest = earlier.join("manifest.json");
+    std::fs::write(&earlier_manifest, b"{}").unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&earlier_manifest)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    #[cfg(unix)]
+    std::fs::File::open(&earlier)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     assert!(recover(&library.note).unwrap());
     assert_eq!(snapshot(&library.note), before);
     assert!(!swap.exists());
@@ -1433,9 +1448,30 @@ fn record_less_copies_restore_the_newest_valid_note() {
         .unwrap();
     let swap = swap_dir(&library.note).unwrap();
     std::fs::create_dir_all(&swap).unwrap();
+    let older_created = note_manifest(&library.note).unwrap().unwrap().created_at_ms;
     std::fs::rename(&library.note, swap.join("old-Q")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(10));
     let newer = another_note(&library, "note-a");
+    // Guarantee strictly newer manifest timestamp + mtime without sleeping.
+    let newer_manifest_path = newer.join("manifest.json");
+    let mut newer_manifest = read_manifest(&newer_manifest_path).unwrap();
+    newer_manifest.created_at_ms = older_created.saturating_add(1_000);
+    std::fs::write(
+        &newer_manifest_path,
+        serde_json::to_vec_pretty(&newer_manifest).unwrap(),
+    )
+    .unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&newer_manifest_path)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    #[cfg(unix)]
+    std::fs::File::open(&newer)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     let expected = snapshot(&newer);
     std::fs::rename(&newer, swap.join("old-P")).unwrap();
     assert!(recover(&library.note).unwrap());

@@ -69,8 +69,9 @@ def planned_edits(edits):
     for number, edit in enumerate(edits, 1):
         where = f"edit {number} ({edit['path']})"
         path = (WORK / edit["path"]).resolve()
-        if WORK not in path.parents or ".git" in path.relative_to(WORK).parts:
-            raise ValueError(f"{where}: outside the pull request checkout")
+        rel_parts = path.relative_to(WORK).parts if WORK in path.parents else ()
+        if WORK not in path.parents or ".git" in rel_parts or ".github" in rel_parts:
+            raise ValueError(f"{where}: outside the pull request checkout or forbidden path")
         if path not in files:
             files[path] = path.read_text() if path.exists() else None
         text, old = files[path], edit.get("old", "")

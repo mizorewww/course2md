@@ -235,11 +235,6 @@ fn catalog() -> Vec<String> {
     course2md::i18n::catalog_keys().map(str::to_owned).collect()
 }
 
-/// A "中文 / English" key falls back to its halves without a row.
-fn bilingual(key: &str) -> bool {
-    key.contains(" / ")
-}
-
 #[test]
 fn every_literal_key_has_a_catalog_row() {
     let rows: BTreeSet<String> = catalog().into_iter().collect();
@@ -249,7 +244,7 @@ fn every_literal_key_has_a_catalog_row() {
     }
     let missing: Vec<_> = keys
         .iter()
-        .filter(|key| !rows.contains(*key) && !bilingual(key))
+        .filter(|key| !rows.contains(*key))
         // Paths and markup-free punctuation are not messages.
         .filter(|key| !key.is_ascii())
         .collect();

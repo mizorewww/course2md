@@ -351,11 +351,23 @@ fn safe_cause(cause: &str) -> String {
         .collect()
 }
 
-/// 从回调请求行解析授权码并校验 state（防 CSRF/错会话）。
+/// 从回调请求行解析授权码并校验方法、路径与 state（防 CSRF/错会话）。
 fn parse_callback_request(request_line: &str, expected_state: &str) -> Result<String> {
-    let path = request_line.split_whitespace().nth(1).context(tr!(
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().context(tr!(
         "授权回调请求无效 / Invalid authorization callback request"
     ))?;
+    ensure!(
+        method == "GET",
+        tr!("授权回调请求无效 / Invalid authorization callback request")
+    );
+    let path = parts.next().context(tr!(
+        "授权回调请求无效 / Invalid authorization callback request"
+    ))?;
+    ensure!(
+        path.starts_with('/') && !path.starts_with("//"),
+        tr!("授权回调地址无效 / Invalid authorization callback URL")
+    );
     let url = url::Url::parse(&format!("http://localhost{path}"))
         .context(tr!("授权回调地址无效 / Invalid authorization callback URL"))?;
     ensure!(
@@ -379,6 +391,32 @@ fn parse_callback_request(request_line: &str, expected_state: &str) -> Result<St
     param("code").filter(|code| !code.is_empty()).context(tr!(
         "授权回调缺少授权码 / Authorization callback is missing the code"
     ))
+}
+
+/// Validates the local OAuth callback HTTP request (`Host` header, `GET` method,
+/// path, and `state`) against DNS rebinding and cross-site requests.
+fn parse_callback_http(raw_request: &str, expected_state: &str, port: u16) -> Result<String> {
+    let mut lines = raw_request.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let expected_localhost = format!("localhost:{port}");
+    let expected_loopback = format!("127.0.0.1:{port}");
+    let host_ok = lines
+        .take_while(|line| !line.trim().is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("host")
+                .then(|| value.trim())
+        })
+        .is_some_and(|host| {
+            host.eq_ignore_ascii_case(&expected_localhost)
+                || host.eq_ignore_ascii_case(&expected_loopback)
+        });
+    ensure!(
+        host_ok,
+        tr!("授权回调请求无效 / Invalid authorization callback request")
+    );
+    parse_callback_request(request_line, expected_state)
 }
 
 /// 打开系统浏览器；失败时用户可手动复制 URL。
@@ -466,7 +504,7 @@ fn browser_authorization(cancel: Option<&std::sync::atomic::AtomicBool>) -> Resu
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
 
-    let verifier = crate::runtime::random_b64url(64)?;
+    let verifier = zeroize::Zeroizing::new(crate::runtime::random_b64url(64)?);
     let state = crate::runtime::random_b64url(32)?;
     let url = authorize_url(port, &pkce_challenge(&verifier), &state);
     println_tr!(
@@ -480,6 +518,10 @@ fn browser_authorization(cancel: Option<&std::sync::atomic::AtomicBool>) -> Resu
         if cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed)) {
             bail!(tr!("已取消浏览器授权 / Browser authorization cancelled"));
         }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            tr!("浏览器授权超时，请重试 / Browser authorization timed out; please retry")
+        );
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_nonblocking(false)?;
@@ -487,8 +529,7 @@ fn browser_authorization(cancel: Option<&std::sync::atomic::AtomicBool>) -> Resu
                 let mut buf = [0u8; 8192];
                 let size = stream.read(&mut buf).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..size]);
-                let line = request.lines().next().unwrap_or_default();
-                let parsed = parse_callback_request(line, &state);
+                let parsed = parse_callback_http(&request, &state, port);
                 let body = if parsed.is_ok() {
                     tr!(
                         "Codex 登录成功，可以关闭此页。/ Login successful; you may close this page."
@@ -501,7 +542,7 @@ fn browser_authorization(cancel: Option<&std::sync::atomic::AtomicBool>) -> Resu
                 );
                 let _ = stream.write_all(
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                     .as_bytes(),
@@ -515,10 +556,6 @@ fn browser_authorization(cancel: Option<&std::sync::atomic::AtomicBool>) -> Resu
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                ensure!(
-                    std::time::Instant::now() < deadline,
-                    tr!("浏览器授权超时，请重试 / Browser authorization timed out; please retry")
-                );
                 std::thread::sleep(Duration::from_millis(200));
             }
             Err(e) => {
@@ -801,5 +838,44 @@ mod tests {
         // 缺 code
         let no_code = "GET /auth/callback?state=st HTTP/1.1";
         assert!(parse_callback_request(no_code, "st").is_err());
+        // 非 GET 方法与非相对路径
+        assert!(
+            parse_callback_request("POST /auth/callback?code=x&state=st HTTP/1.1", "st").is_err()
+        );
+        assert!(
+            parse_callback_request(
+                "GET //evil.test/auth/callback?code=x&state=st HTTP/1.1",
+                "st"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_callback_request(
+                "GET http://evil.test/auth/callback?code=x&state=st HTTP/1.1",
+                "st"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn callback_http_enforces_loopback_host_header() {
+        let valid_localhost =
+            "GET /auth/callback?code=abc&state=st HTTP/1.1\r\nHost: localhost:1455\r\n\r\n";
+        assert_eq!(
+            parse_callback_http(valid_localhost, "st", 1455).unwrap(),
+            "abc"
+        );
+        let valid_ip =
+            "GET /auth/callback?code=abc&state=st HTTP/1.1\r\nhost: 127.0.0.1:1455\r\n\r\n";
+        assert_eq!(parse_callback_http(valid_ip, "st", 1455).unwrap(), "abc");
+        let wrong_host =
+            "GET /auth/callback?code=abc&state=st HTTP/1.1\r\nHost: evil.example:1455\r\n\r\n";
+        assert!(parse_callback_http(wrong_host, "st", 1455).is_err());
+        let wrong_port =
+            "GET /auth/callback?code=abc&state=st HTTP/1.1\r\nHost: localhost:1457\r\n\r\n";
+        assert!(parse_callback_http(wrong_port, "st", 1455).is_err());
+        let missing_host = "GET /auth/callback?code=abc&state=st HTTP/1.1\r\n\r\n";
+        assert!(parse_callback_http(missing_host, "st", 1455).is_err());
     }
 }

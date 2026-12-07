@@ -23,6 +23,8 @@ fn ytdlp_command_with_cookies(
     include_browser_cookies: bool,
 ) -> Result<(Command, crate::auth::YtDlpAuth)> {
     let mut cmd = Command::new(crate::ytdlp::program());
+    crate::runtime::hide_console(cmd.as_std_mut());
+    cmd.stdin(std::process::Stdio::null());
     let auth = if include_browser_cookies {
         crate::auth::configure_ytdlp(cmd.as_std_mut(), url)?
     } else {

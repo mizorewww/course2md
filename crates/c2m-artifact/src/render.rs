@@ -92,6 +92,12 @@ fn parse_url(value: &str) -> Option<url::Url> {
         .filter(|url| url.scheme().len() > 1)
 }
 
+/// Only web and local file URLs may become clickable HTML links (`href`).
+fn safe_html_href(url: &str) -> Option<&str> {
+    let parsed = parse_url(url)?;
+    matches!(parsed.scheme(), "http" | "https" | "file").then_some(url)
+}
+
 /// Link destination: a URL as is; anything else (a path that is not a file
 /// URL here, such as a note made on another system) inside `<...>`, so spaces
 /// and parentheses stay part of the destination.
@@ -197,11 +203,15 @@ pub(crate) fn render_html_with_cache(
         details.push(tr!("时长 {}", fmt_ts(meta.duration)));
     }
     if !meta.webpage_url.is_empty() {
-        details.push(format!(
-            "<a href=\"{}\">{}</a>",
-            esc(&source),
-            esc(tr!("源视频"))
-        ));
+        if let Some(href) = safe_html_href(&source) {
+            details.push(format!(
+                "<a href=\"{}\">{}</a>",
+                esc(href),
+                esc(tr!("源视频"))
+            ));
+        } else {
+            details.push(esc(&meta.webpage_url));
+        }
     }
     details.push(tr!(
         "{} 张截图 / {} 段文字",
@@ -220,13 +230,18 @@ pub(crate) fn render_html_with_cache(
         if meta.webpage_url.is_empty() {
             write!(body, "{}", esc(&fmt_ts(s.t))).unwrap();
         } else {
-            write!(
-                body,
-                "<a href=\"{}\" target=\"_blank\">{}</a>",
-                esc(&ts_url_from_base(&source, base_url.as_ref(), s.t)),
-                esc(&fmt_ts(s.t))
-            )
-            .unwrap();
+            let ts_url = ts_url_from_base(&source, base_url.as_ref(), s.t);
+            if let Some(href) = safe_html_href(&ts_url) {
+                write!(
+                    body,
+                    "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+                    esc(href),
+                    esc(&fmt_ts(s.t))
+                )
+                .unwrap();
+            } else {
+                write!(body, "{}", esc(&fmt_ts(s.t))).unwrap();
+            }
         }
         body.push_str("</h2>\n");
         if !s.image.is_empty() {
@@ -449,6 +464,56 @@ mod tests {
         assert!(
             english.contains(&format!("alt=\"{}\"", esc(&caption))),
             "{english}"
+        );
+    }
+
+    #[test]
+    fn html_rejects_unsafe_href_schemes_and_adds_rel_noopener() {
+        let section = [Section {
+            t: 12.0,
+            end: 20.0,
+            image: String::new(),
+            speech: vec![TranscriptEvent {
+                start: 12.0,
+                end: 15.0,
+                text: "hi".into(),
+                raw: None,
+                translation: None,
+            }],
+        }];
+        for dangerous in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+        ] {
+            let m = VideoMeta {
+                title: "unsafe".into(),
+                uploader: String::new(),
+                duration: 20.0,
+                webpage_url: dangerous.into(),
+                extractor: "generic".into(),
+                id: "x".into(),
+            };
+            let html = render_html(&m, &section);
+            assert!(
+                !html.contains("<a href="),
+                "unsafe scheme {dangerous} must not emit <a href>: {html}"
+            );
+            assert!(html.contains("<h2>00:12</h2>"), "{html}");
+        }
+        let safe = VideoMeta {
+            title: "safe".into(),
+            uploader: String::new(),
+            duration: 20.0,
+            webpage_url: "https://example.com/watch?v=1".into(),
+            extractor: "generic".into(),
+            id: "1".into(),
+        };
+        let html = render_html(&safe, &section);
+        assert!(
+            html.contains("target=\"_blank\" rel=\"noopener noreferrer\""),
+            "{html}"
         );
     }
 }

@@ -159,7 +159,7 @@ jobs:
           pr=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number')
           if [ "$(git rev-parse HEAD)" != "$START" ]; then
             # Bypass the read-only credentials the Claude action configured for this checkout.
-            git -c credential.helper= -c http.https://github.com/.extraheader= \
+            git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= -c http.https://github.com/.extraheader= \
               push -q "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"
           elif [ "$MODE" = fix ]; then
             # Nothing to change: the failure was not the port's, so try the failed jobs again.

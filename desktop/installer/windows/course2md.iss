@@ -134,7 +134,7 @@ begin
     Log('No course2md install in ' + Dir + '; nothing to stop');
     Exit;
   end;
-  Script := AddBackslash(GetTempDir) + 'course2md-stop-programs.ps1';
+  Script := AddBackslash(ExpandConstant('{tmp}')) + 'course2md-stop-programs.ps1';
   if not SaveStringToFile(Script, StopScript, False) then begin
     Log('Could not write ' + Script + '; programs were not stopped');
     Exit;

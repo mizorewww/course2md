@@ -264,7 +264,11 @@ impl crate::asr::Transcribe for NpuWorker {
 
 impl NpuWorker {
     /// `model_id` 须经 [`resolve_npu_model`] 解析：checkpoint 身份与 worker 加载是同一个模型。
-    pub(crate) fn start(model_id: &str, control: &crate::dispatch::TaskControl) -> Result<Self> {
+    pub(crate) fn start(
+        model_id: &str,
+        control: &crate::dispatch::TaskControl,
+        allowed_dir: Option<&Path>,
+    ) -> Result<Self> {
         let t0 = Instant::now();
         let tmp = crate::runtime::temp_work_dir("npu")?;
         let script_path = tmp.path().join("npu_worker.py");
@@ -273,9 +277,13 @@ impl NpuWorker {
         let port = crate::runtime::free_port()?;
         // 每次会话一个随机令牌：worker 的 127.0.0.1 服务不应被本机其他进程驱使
         let token = crate::runtime::random_b64url(32)?;
+        let allowed_root = allowed_dir.unwrap_or_else(|| tmp.path());
+        let allowed_root = allowed_root
+            .canonicalize()
+            .unwrap_or_else(|_| allowed_root.to_path_buf());
         tracing::info!(model = %model_id, port, "starting npu worker");
         crate::progress::start(Stage::ModelLoad);
-        let mut child = spawn_npu_worker(&script_path, model_id, port, &token)?;
+        let mut child = spawn_npu_worker(&script_path, model_id, port, &token, &allowed_root)?;
         let stderr = child
             .take_stderr()
             .map(|s| crate::runtime::drain_stderr(s, "npu_worker"))
@@ -342,7 +350,7 @@ pub(crate) fn prepare_npu_model(
     model_id: &str,
     control: &crate::dispatch::TaskControl,
 ) -> Result<()> {
-    NpuWorker::start(model_id, control).map(drop)
+    NpuWorker::start(model_id, control, None).map(drop)
 }
 
 fn spawn_npu_worker(
@@ -350,6 +358,7 @@ fn spawn_npu_worker(
     model: &str,
     port: u16,
     token: &str,
+    allowed_root: &Path,
 ) -> Result<crate::runtime::ManagedChild> {
     // 优先使用 uv（自动处理隔离环境与依赖），若无则回退已装好依赖的 Python
     let Some(launcher) = find_launcher(None) else {
@@ -373,11 +382,14 @@ fn spawn_npu_worker(
     {
         cmd.env("HF_ENDPOINT", mirror);
     }
-    cmd.arg(script)
+    // Keep the session token out of process command-line arguments (visible via ps / /proc).
+    cmd.env("C2M_NPU_AUTH_TOKEN", token)
+        .env("C2M_NPU_ALLOWED_ROOT", allowed_root)
+        .arg(script)
         .arg(model)
         .arg(port.to_string())
         .arg("NPU")
-        .arg(token)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         // stderr 不能 inherit：脚本的输出会插进进度条重绘中间。piped + 后台 drain。
         .stderr(Stdio::piped());
