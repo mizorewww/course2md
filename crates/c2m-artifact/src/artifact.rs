@@ -660,20 +660,42 @@ pub fn publish(
             )?;
         }
         let mut outputs = Vec::new();
-        for format in formats {
-            let name = crate::portable::file_name(*format);
-            let path = staging.join("exports").join(name);
-            match crate::portable::write_document(&staging, &document, *format, &path) {
-                Ok(_) => {
-                    outputs.push(format!("exports/{name}"));
-                    outcomes
-                        .exports
-                        .insert(format.to_string(), Outcome::succeeded());
+        let mut precomputed_digests: HashMap<String, (u64, String)> = HashMap::new();
+        if !formats.is_empty() {
+            let portable_images =
+                crate::portable::load_images_parallel(&staging, &document, control);
+            if let Ok(images) = &portable_images {
+                for (path, asset) in images {
+                    precomputed_digests.insert(
+                        path.clone(),
+                        (asset.bytes.len() as u64, asset.sha256.clone()),
+                    );
                 }
-                Err(error) => {
-                    outcomes
-                        .exports
-                        .insert(format.to_string(), Outcome::from_error(&error));
+            }
+            for format in formats {
+                let name = crate::portable::file_name(*format);
+                let path = staging.join("exports").join(name);
+                match &portable_images {
+                    Ok(images) => match crate::portable::write_document_with_images(
+                        &document, images, *format, &path,
+                    ) {
+                        Ok(_) => {
+                            outputs.push(format!("exports/{name}"));
+                            outcomes
+                                .exports
+                                .insert(format.to_string(), Outcome::succeeded());
+                        }
+                        Err(error) => {
+                            outcomes
+                                .exports
+                                .insert(format.to_string(), Outcome::from_error(&error));
+                        }
+                    },
+                    Err(error) => {
+                        outcomes
+                            .exports
+                            .insert(format.to_string(), Outcome::from_error(error));
+                    }
                 }
             }
         }
@@ -689,10 +711,17 @@ pub fn publish(
         paths.extend(outputs.iter().cloned());
         paths.sort();
         paths.dedup();
-        // 逐文件 fsync + SHA-256 并行，结果按 paths 顺序写回
+        // 逐文件 fsync + SHA-256 并行，结果按 paths 顺序写回（已为导出算过摘要的截图直接复用）
         let assets = parallel_map(&paths, control, |path| {
             let full = staging.join(path);
             sync_file(&full).with_context(|| tr!("无法同步笔记文件：{}", path))?;
+            if let Some((bytes, sha256)) = precomputed_digests.get(path) {
+                return Ok(Asset {
+                    bytes: *bytes,
+                    sha256: sha256.clone(),
+                    path: path.clone(),
+                });
+            }
             Ok(Asset {
                 bytes: std::fs::metadata(&full)?.len(),
                 sha256: file_digest(&full)?,

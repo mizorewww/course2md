@@ -134,30 +134,51 @@ fn current_color(svg: &str) -> String {
     .replace("\"rgba(0,0,0,1)\"", "\"currentColor\"")
 }
 
+/// Per-export memoization cache for rendered LaTeX formulas: maps `(latex, display)`
+/// to either the rendered inline SVG `<span>` (`Ok`) or the escaped source fallback (`Err`).
+pub type MathHtmlCache = std::collections::HashMap<(String, bool), Result<String, String>>;
+
 /// Note text as HTML: prose escaped, formulas as inline SVG sized in em so
 /// they scale with the text. An unparseable formula keeps its source.
 pub fn html(text: &str, escape: impl Fn(&str) -> String) -> String {
+    let mut cache = MathHtmlCache::new();
+    html_cached(text, escape, &mut cache)
+}
+
+/// Like [`html`], reusing `cache` across paragraphs of the same HTML export so
+/// repeated formulas (`$x$`, `$f(x)$`, etc.) are parsed and typeset only once.
+pub fn html_cached(
+    text: &str,
+    escape: impl Fn(&str) -> String,
+    cache: &mut MathHtmlCache,
+) -> String {
     let mut out = String::new();
     for piece in pieces(text) {
         match piece {
             Piece::Text(prose) => out.push_str(&escape(prose)),
-            Piece::Math { latex, display } => match typeset(latex, display) {
-                Some(formula) => {
-                    let class = if display { "math display" } else { "math" };
-                    out.push_str(&format!(
-                        "<span class=\"{class}\" role=\"img\" aria-label=\"{}\" style=\"width:{:.3}em;height:{:.3}em;vertical-align:{:.3}em\">{}</span>",
-                        escape(latex),
-                        formula.width,
-                        formula.height + formula.depth,
-                        -formula.depth,
-                        current_color(&formula.svg)
-                    ));
+            Piece::Math { latex, display } => {
+                let key = (latex.to_owned(), display);
+                let rendered = cache.entry(key).or_insert_with(|| match typeset(latex, display) {
+                    Some(formula) => {
+                        let class = if display { "math display" } else { "math" };
+                        Ok(format!(
+                            "<span class=\"{class}\" role=\"img\" aria-label=\"{}\" style=\"width:{:.3}em;height:{:.3}em;vertical-align:{:.3}em\">{}</span>",
+                            escape(latex),
+                            formula.width,
+                            formula.height + formula.depth,
+                            -formula.depth,
+                            current_color(&formula.svg)
+                        ))
+                    }
+                    None => {
+                        let fence = if display { "$$" } else { "$" };
+                        Err(escape(&format!("{fence}{latex}{fence}")))
+                    }
+                });
+                match rendered {
+                    Ok(span) | Err(span) => out.push_str(span),
                 }
-                None => {
-                    let fence = if display { "$$" } else { "$" };
-                    out.push_str(&escape(&format!("{fence}{latex}{fence}")));
-                }
-            },
+            }
         }
     }
     out

@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -84,12 +84,12 @@ struct PortableImage<'a> {
     sha256: &'a str,
 }
 
-struct ImageAsset {
-    id: String,
-    path: String,
-    mime: &'static str,
-    bytes: Vec<u8>,
-    sha256: String,
+pub(crate) struct ImageAsset {
+    pub(crate) id: String,
+    pub(crate) path: String,
+    pub(crate) mime: &'static str,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) sha256: String,
 }
 
 /// Recognizes screenshots from their leading bytes, whatever decoders are built in.
@@ -100,33 +100,62 @@ fn image_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
         .then(|| (format.to_mime_type(), format.extensions_str()[0]))
 }
 
-fn images(root: &Path, document: &Document) -> Result<BTreeMap<String, ImageAsset>> {
-    let mut images = BTreeMap::new();
+fn make_image_asset(bytes: Vec<u8>, sha256: String) -> Result<ImageAsset> {
+    let id = format!("image-{}", &sha256[..24]);
+    let (mime, ext) = image_mime(&bytes).context(crate::tr!(
+        "截图不是可识别的图片，原文件已保留 / Screenshot is not a recognized image; original file kept"
+    ))?;
+    Ok(ImageAsset {
+        path: format!("images/{id}.{ext}"),
+        id,
+        mime,
+        bytes,
+        sha256,
+    })
+}
+
+pub(crate) fn load_images_parallel(
+    root: &Path,
+    document: &Document,
+    control: &crate::dispatch::TaskControl,
+) -> Result<BTreeMap<String, ImageAsset>> {
+    let mut unique = Vec::new();
+    let mut seen = HashSet::new();
     for section in document.sections.iter().filter(|s| !s.image.is_empty()) {
-        if images.contains_key(&section.image) {
-            continue;
+        if seen.insert(section.image.as_str()) {
+            unique.push(section.image.as_str());
         }
-        let bytes = std::fs::read(artifact::safe_asset_path(root, &section.image)?)?;
-        let sha256 = digest(&bytes);
-        let id = format!("image-{}", &sha256[..24]);
-        let (mime, ext) = image_mime(&bytes).context(crate::tr!("截图不是可识别的图片，原文件已保留 / Screenshot is not a recognized image; original file kept"))?;
-        images.insert(
-            section.image.clone(),
-            ImageAsset {
-                path: format!("images/{id}.{ext}"),
-                id,
-                mime,
-                bytes,
-                sha256,
-            },
-        );
     }
-    Ok(images)
+    if unique.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let canonical_root = root.canonicalize()?;
+    let loaded = crate::pool::map_pool(unique, 8, control, |relative| {
+        let path = artifact::safe_asset_path_under_canonical(&canonical_root, relative)?;
+        let bytes = std::fs::read(path)?;
+        let sha256 = digest(&bytes);
+        Ok((relative.to_owned(), make_image_asset(bytes, sha256)?))
+    })?;
+    Ok(loaded.into_iter().collect())
+}
+
+fn images(root: &Path, document: &Document) -> Result<BTreeMap<String, ImageAsset>> {
+    load_images_parallel(root, document, &crate::dispatch::TaskControl::default())
 }
 
 pub(crate) fn write_document(
     root: &Path,
     document: &Document,
+    format: OutputFormat,
+    destination: &Path,
+) -> Result<PathBuf> {
+    let images = images(root, document)?;
+    write_document_with_images(document, &images, format, destination)
+}
+
+pub(crate) fn write_document_with_images(
+    document: &Document,
+    images: &BTreeMap<String, ImageAsset>,
     format: OutputFormat,
     destination: &Path,
 ) -> Result<PathBuf> {
@@ -142,32 +171,20 @@ pub(crate) fn write_document(
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     crate::fsio::make_shared(file.as_file())?;
-    let images = images(root, document)?;
-    let mut portable = document.clone();
-    let local_file = if portable.meta.extractor == "local" {
-        let name = local_file_name(&portable.meta.webpage_url);
-        portable.meta.webpage_url.clear();
-        name
-    } else {
-        None
-    };
-    // HTML 内嵌图片：渲染前直接把路径换成 data URI，避免对整份文档逐图做字符串替换
-    let inline = format == OutputFormat::Html;
-    for section in &mut portable.sections {
-        if let Some(image) = images.get(&section.image) {
-            section.image = if inline {
-                format!(
-                    "data:{};base64,{}",
-                    image.mime,
-                    base64::engine::general_purpose::STANDARD.encode(&image.bytes)
-                )
-            } else {
-                image.path.clone()
-            };
-        }
-    }
+    let local_file = (document.meta.extractor == "local")
+        .then(|| local_file_name(&document.meta.webpage_url))
+        .flatten();
     match format {
         OutputFormat::Md => {
+            let mut portable = document.clone();
+            if portable.meta.extractor == "local" {
+                portable.meta.webpage_url.clear();
+            }
+            for section in &mut portable.sections {
+                if let Some(image) = images.get(&section.image) {
+                    section.image = image.path.clone();
+                }
+            }
             let mut text = render::render_markdown(&portable.meta, &portable.sections);
             if let Some(summary) = &portable.summary {
                 text = crate::summary_doc::insert_into_md(&text, summary);
@@ -183,7 +200,7 @@ pub(crate) fn write_document(
                 .compression_method(zip::CompressionMethod::Stored);
             zip.start_file("course.md", options)?;
             zip.write_all(text.as_bytes())?;
-            let mut written = std::collections::HashSet::new();
+            let mut written = HashSet::new();
             for image in images.values() {
                 if written.insert(&image.path) {
                     zip.start_file(&image.path, options)?;
@@ -193,9 +210,29 @@ pub(crate) fn write_document(
             zip.finish()?;
         }
         OutputFormat::Html => {
-            let mut text = render::render_html(&portable.meta, &portable.sections);
+            let mut portable = document.clone();
+            if portable.meta.extractor == "local" {
+                portable.meta.webpage_url.clear();
+            }
+            // HTML 内嵌图片：渲染前直接把路径换成 data URI，避免对整份文档逐图做字符串替换
+            for section in &mut portable.sections {
+                if let Some(image) = images.get(&section.image) {
+                    section.image = format!(
+                        "data:{};base64,{}",
+                        image.mime,
+                        base64::engine::general_purpose::STANDARD.encode(&image.bytes)
+                    );
+                }
+            }
+            let mut math_cache = crate::math::MathHtmlCache::new();
+            let mut text =
+                render::render_html_with_cache(&portable.meta, &portable.sections, &mut math_cache);
             if let Some(summary) = &portable.summary {
-                text = crate::summary_doc::insert_into_html(&text, summary);
+                text = crate::summary_doc::insert_into_html_with_cache(
+                    &text,
+                    summary,
+                    &mut math_cache,
+                );
             }
             file.write_all(text.as_bytes())?;
         }

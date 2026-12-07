@@ -36,14 +36,17 @@ pub(crate) fn render_md_block(sm: &Summary) -> String {
 }
 
 /// 生成插入 course.html 的摘要区块（HTML，哨兵注释包裹）。
-pub(crate) fn render_html_block(sm: &Summary) -> String {
+pub(crate) fn render_html_block_with_cache(
+    sm: &Summary,
+    math_cache: &mut crate::math::MathHtmlCache,
+) -> String {
     let mut out = format!(
         "{SUMMARY_BEGIN}<section class=\"summary\"><h2>📝 {}</h2>",
         crate::render::esc(tr!("视频摘要"))
     );
     out.push_str(&format!(
         "<p class=\"mute\">{}</p>",
-        crate::render::rich(&sm.tldr)
+        crate::render::rich_cached(&sm.tldr, math_cache)
     ));
     if !sm.key_points.is_empty() {
         out.push_str(&format!(
@@ -51,7 +54,10 @@ pub(crate) fn render_html_block(sm: &Summary) -> String {
             crate::render::esc(tr!("核心要点"))
         ));
         for p in &sm.key_points {
-            out.push_str(&format!("<li>{}</li>", crate::render::rich(p)));
+            out.push_str(&format!(
+                "<li>{}</li>",
+                crate::render::rich_cached(p, math_cache)
+            ));
         }
         out.push_str("</ul>");
     }
@@ -64,8 +70,8 @@ pub(crate) fn render_html_block(sm: &Summary) -> String {
             out.push_str(&tr!(
                 "<li><b>{}</b> {}：{}</li>",
                 crate::render::esc(&crate::timeline::fmt_ts(o.t)),
-                crate::render::rich(&o.title),
-                crate::render::rich(&o.detail)
+                crate::render::rich_cached(&o.title, math_cache),
+                crate::render::rich_cached(&o.detail, math_cache)
             ));
         }
         out.push_str("</ul>");
@@ -98,12 +104,26 @@ pub(crate) fn insert_into_md(md: &str, sm: &Summary) -> String {
 }
 
 /// 首次插入定位到 </header> 之后（兜底 </body> 前 / 文末）。
+#[cfg(test)]
 pub(crate) fn insert_into_html(html: &str, sm: &Summary) -> String {
+    let mut math_cache = crate::math::MathHtmlCache::new();
+    insert_into_html_with_cache(html, sm, &mut math_cache)
+}
+
+pub(crate) fn insert_into_html_with_cache(
+    html: &str,
+    sm: &Summary,
+    math_cache: &mut crate::math::MathHtmlCache,
+) -> String {
     let position = html
         .find("</header>")
         .map(|at| at + "</header>".len())
         .or_else(|| html.rfind("</body>"));
-    insert_block(html, &render_html_block(sm), position)
+    insert_block(
+        html,
+        &render_html_block_with_cache(sm, math_cache),
+        position,
+    )
 }
 
 /// 生成独立摘要文件（markdown），用于 -o 导出。
