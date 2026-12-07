@@ -1238,6 +1238,9 @@ impl State {
     }
 
     /// Normalizes process-owned `Running` states after a restart.
+    /// Interrupted `Running` tasks recover to `Paused` (matching `stop_session` and backup
+    /// recovery) so a prior-run `State::Sending` paid request is never silently auto-resent
+    /// without explicit user resume; `Queued` tasks remain queued.
     pub fn recover(&mut self) {
         let roots: BTreeMap<_, _> = self
             .libraries
@@ -1255,7 +1258,7 @@ impl State {
                 }
             }
             if task.status == TaskStatus::Running {
-                task.status = TaskStatus::Queued;
+                task.status = TaskStatus::Paused;
                 task.updated = now();
             }
         }
@@ -2881,5 +2884,36 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         assert!(Workspace::open_at(path.clone(), dir.path().join("lib")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn crash_recovery_pauses_interrupted_running_tasks_and_keeps_queued_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = dir.path().join("desktop-workspace.json");
+        let mut ws = Workspace::open_at_inline(path.clone(), root.clone()).unwrap();
+        let lib = ws.state.default_library.clone();
+        let running_id = ws
+            .transaction(|state| {
+                let id = state.enqueue(new_task(&lib, "running-video", "运行中"))?;
+                state.task_mut(&id).unwrap().status = TaskStatus::Running;
+                Ok(id)
+            })
+            .unwrap();
+        let queued_id = ws
+            .transaction(|state| state.enqueue(new_task(&lib, "queued-video", "排队中")))
+            .unwrap();
+        drop(ws);
+
+        let reopened = Workspace::open_at_inline(path, root).unwrap();
+        assert_eq!(
+            reopened.state.task(&running_id).unwrap().status,
+            TaskStatus::Paused
+        );
+        assert_eq!(
+            reopened.state.task(&queued_id).unwrap().status,
+            TaskStatus::Queued
+        );
     }
 }
