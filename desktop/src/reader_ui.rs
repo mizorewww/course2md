@@ -237,6 +237,10 @@ struct NoteState {
     extensions: MarkdownExtensions,
     line_width: Arc<AtomicU32>,
     document: NoteDocument,
+    /// Monotonic generation bumped when `document` changes; matched against `rendered_generation`
+    /// inside `TextViewState`'s observer so `note_is_current` is O(1) per frame.
+    document_generation: u64,
+    rendered_generation: u64,
     /// The decode width of the article's figures.
     figure_size: Size,
 }
@@ -357,6 +361,11 @@ impl ReaderPage {
         // A new parse brings new text to search and lets a pending position apply.
         let parsed = cx.observe(&note, |this, note, cx| {
             let text = note.read(cx).rendered_text();
+            if this.note.rendered_generation != this.note.document_generation
+                && text.source() == this.note.document.markdown
+            {
+                this.note.rendered_generation = this.note.document_generation;
+            }
             if this.find.text.as_ref() != Some(&text) {
                 this.find.text = Some(text);
                 this.find.prepared = None;
@@ -416,6 +425,8 @@ impl ReaderPage {
                 extensions: note_text::note_extensions(line_width.clone(), render_block, open_link),
                 line_width,
                 document: NoteDocument::default(),
+                document_generation: 0,
+                rendered_generation: 0,
                 figure_size: Size::thumbnail(1.),
             },
             find: FindState {
@@ -971,15 +982,15 @@ impl ReaderPage {
             })
     }
     /// Whether the note's document has reached its view and its list.
-    fn note_is_current(&self, cx: &App) -> bool {
+    fn note_is_current(&self) -> bool {
         let note = &self.note;
-        note.list.item_count() == note.document.blocks.len()
-            && note.view.read(cx).rendered_text().source() == note.document.markdown
+        note.rendered_generation == note.document_generation
+            && note.list.item_count() == note.document.blocks.len()
     }
     fn schedule_reader_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.restore.pending.is_none()
             || (self.opened.result_tab == 1 && self.data_loading)
-            || (self.opened.result_tab == 0 && !self.note_is_current(cx))
+            || (self.opened.result_tab == 0 && !self.note_is_current())
         {
             return;
         }
@@ -1098,11 +1109,16 @@ impl ReaderPage {
             nav::watch_url(source.as_ref()?, at)
         });
         self.outline = Rc::new(reader_outline(preview));
+        self.note.document_generation = self.note.document_generation.wrapping_add(1);
+        let generation = self.note.document_generation;
         self.note.view.update(cx, |view, cx| {
             view.clear_range_highlights(cx);
             view.set_text(&document.markdown, cx);
         });
         self.note.document = document;
+        if self.note.view.read(cx).rendered_text().source() == self.note.document.markdown {
+            self.note.rendered_generation = generation;
+        }
     }
 
     /// Search the screenshots once per query change: the matching frames and their
@@ -1764,9 +1780,7 @@ impl ReaderPage {
             self.paint_reader_matches(cx);
         }
         let metrics = ReaderMetrics::new(window, !self.outline.is_empty());
-        let export_feedback = self
-            .exports
-            .update(cx, |exports, cx| exports.feedback(&preview.course, cx));
+        let export_feedback = NoteExports::feedback(&self.exports, &preview.course, cx);
         let banner = (!metrics.short)
             .then(|| self.reader_banner(&preview, cx))
             .flatten();
@@ -1983,7 +1997,7 @@ impl ReaderPage {
         metrics: ReaderMetrics,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current_document = self.note_is_current(cx);
+        let current_document = self.note_is_current();
         let note = &mut self.note;
         note.line_width
             .store(metrics.line_width as u32, Ordering::Relaxed);
@@ -4563,13 +4577,10 @@ impl ReaderPage {
         // return button names the origin.
         let library = course2md::tr!("笔记库");
         let crumb = match &self.opened.preview {
-            Some(preview) => {
-                let folder = self.records.read(cx).folder_context(&preview.course.dir);
-                match folder.load_error {
-                    None => format!("{library} · {}", folder.label),
-                    Some(_) => library.to_owned(),
-                }
-            }
+            Some(preview) => match self.records.read(cx).folder_label(&preview.course.dir) {
+                Some(label) => format!("{library} · {label}"),
+                None => library.to_owned(),
+            },
             None => library.to_owned(),
         };
         // So short a window keeps the bar for its tools; the note opens with its title.

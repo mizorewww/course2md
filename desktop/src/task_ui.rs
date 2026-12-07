@@ -321,6 +321,10 @@ impl TasksPage {
         }
     }
 
+    pub(crate) fn facts(&self) -> &ShellFacts {
+        &self.facts
+    }
+
     /// Takes what the window knows; a change draws the page again.
     pub(crate) fn set_facts(&mut self, facts: ShellFacts, cx: &mut Context<Self>) {
         if self.facts != facts {
@@ -839,12 +843,12 @@ impl TasksPage {
     fn task_menu_button(
         &self,
         task: &TaskRecord,
+        items: MaterialMenu,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = &task.id;
         let label = course2md::tr!("更多操作");
-        let items = self.task_menu(task, cx)(window, cx);
         let trigger =
             MaterialTooltip::plain(SharedString::from(format!("task-more-tip-{id}")), label)
                 .trigger(IconButton::new(
@@ -1162,7 +1166,8 @@ impl TasksPage {
     ) -> AnyElement {
         let id = &task.id;
         let expanded = self.task_list.expanded.as_ref() == Some(id);
-        let more = self.task_menu_button(task, window, cx);
+        let menu = Rc::new(self.task_menu(task, cx));
+        let more = self.task_menu_button(task, menu(window, cx), window, cx);
         let on_home_running = matches!(place, CardPlace::Home) && runs_in_card(task);
         let generating = task.status == TaskStatus::Running;
         let named_by_group = matches!(place, CardPlace::Open { .. })
@@ -1171,7 +1176,7 @@ impl TasksPage {
             && !named_by_group
             && (task.status != TaskStatus::Queued || !matches!(place, CardPlace::Row { .. })))
         .then(|| status_chip(task_status_kind(task)).child(task_status_label(task)));
-        let context_menu = self.task_menu(task, cx);
+        let context_menu = move |window: &mut Window, cx: &mut App| menu(window, cx);
         let in_column = on_home_running && !needs_person(task);
         let inner = in_column.then(|| self.task_body(task, place, window, cx));
         let (outer, head, body) = match place {

@@ -477,11 +477,19 @@ impl Render for Desktop {
                 .into_any_element();
         }
         // The task cards show on Tasks, the workbench and the library.
+        // Only mutate `self.tasks` when shell facts actually changed; unconditional
+        // `Entity::update` during render invalidates `gpui-fast`'s view cache every frame.
         let facts = self.shell_facts(cx);
-        self.tasks.update(cx, |page, cx| page.set_facts(facts, cx));
+        if self.tasks.read(cx).facts() != &facts {
+            self.tasks.update(cx, |page, cx| page.set_facts(facts, cx));
+        }
         let content = match self.page {
             Page::New => self.new_page(window, cx),
-            Page::Task => self.tasks.clone().into_any_element(),
+            Page::Task => self
+                .tasks
+                .clone()
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element(),
             Page::Library => self.library_page(window, cx),
             Page::Settings => self.settings_page(window, cx),
             // Drawn cached: it is built again when it, the records or the exports

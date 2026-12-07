@@ -1,8 +1,9 @@
 //! The note library and the workbench's lists of notes and tasks.
 use super::*;
+use crate::exports_ui::NoteExports;
 use crate::folder_tree::{
-    COMMAND_MENU_WIDTH, Command, NoteDrag, command_context_menu, command_menu, note_count,
-    with_context_menu,
+    COMMAND_MENU_WIDTH, Command, NavCounts, NoteDrag, command_context_menu, command_menu,
+    note_count, with_context_menu,
 };
 use crate::library_ui::{Moving, NameTarget};
 use crate::{symbols, ui};
@@ -453,7 +454,12 @@ impl Desktop {
 
     /// Every note offers the same commands wherever it appears, ordered
     /// 打开 → 处理 → 导出 → 管理: behind its ⋮ button and on right-click.
-    fn note_commands(&self, course: &Rc<Course>, cx: &mut Context<Self>) -> Vec<Command> {
+    fn note_commands(
+        &self,
+        course: &Rc<Course>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<Command> {
         let desktop = cx.weak_entity();
         let path = course.dir.clone();
         let link = self
@@ -564,7 +570,7 @@ impl Desktop {
             export(course2md::tr!("导出为网页文件…"), OutputFormat::Html),
             export(course2md::tr!("导出为结构化数据…"), OutputFormat::Json).ends_group(),
         ]);
-        commands.extend(self.note_move_commands(course, cx));
+        commands.extend(self.note_move_commands(index, cx));
         commands.extend([
             on_course(
                 course2md::tr!("移动到…"),
@@ -595,16 +601,16 @@ impl Desktop {
 
     fn note_commands_button(
         &self,
-        course: &Rc<Course>,
+        course: &Course,
         index: usize,
+        commands: Vec<Command>,
         tonal: bool,
-        cx: &mut Context<Self>,
     ) -> CommandsButton {
         CommandsButton {
             id: ("note-commands", index).into(),
             label: course2md::tr!("笔记操作").into(),
             subject: Some(course2md::tr!("《{}》的笔记操作", course.title).into()),
-            commands: self.note_commands(course, cx),
+            commands,
             width: Some(COMMAND_MENU_WIDTH),
             tonal,
         }
@@ -806,7 +812,8 @@ impl Desktop {
             let gap = GRID_GAP * scale;
             (((content + gap) / (CARD_MIN_WIDTH * scale + gap)).floor() as usize).max(1)
         });
-        let (items, count) = self.library_items(columns, cx);
+        let nav_counts = Rc::new(self.nav_counts(cx));
+        let (items, count) = self.library_items(columns, &nav_counts, cx);
         // The notes as shown, run by run, for moving one by the keyboard.
         let mut runs: Vec<Vec<usize>> = Vec::new();
         let mut flat = Vec::new();
@@ -835,7 +842,7 @@ impl Desktop {
             self.library_ui.list.scroll_to_reveal_item(row);
         }
         let count = count.filter(|_| controls);
-        let notes = self.library_notes(items, columns, rem_px, cx);
+        let notes = self.library_notes(items, columns, rem_px, nav_counts.clone(), cx);
         let pane = v_flex()
             .flex_1()
             .min_w_0()
@@ -855,11 +862,13 @@ impl Desktop {
                     .min_h_0()
                     .items_start()
                     .gap(rem(crate::folder_tree::FOLDER_SIDEBAR_GAP))
-                    .when(sidebar, |page| page.child(self.folder_sidebar(cx)))
+                    .when(sidebar, |page| {
+                        page.child(self.folder_sidebar(&nav_counts, cx))
+                    })
                     .child(pane),
             )
             .when(controls && !sidebar, |page| {
-                page.child(self.places_sheet(cx))
+                page.child(self.places_sheet(&nav_counts, cx))
             })
             .into_any_element()
     }
@@ -869,6 +878,7 @@ impl Desktop {
     fn library_items(
         &self,
         columns: Option<usize>,
+        nav_counts: &NavCounts,
         cx: &mut Context<Self>,
     ) -> (Vec<LibraryItem>, Option<String>) {
         let query = self.value(Field::Search, cx).to_lowercase();
@@ -975,7 +985,7 @@ impl Desktop {
         let count = Some(if !query.is_empty() {
             found_notes(courses.len())
         } else if let FolderFilter::Folder(id) = self.library(cx).folder_filter {
-            note_count(self.folder_note_count(&self.library(cx).root, id, cx))
+            note_count(nav_counts.folder_count(&self.library(cx).root, id))
         } else {
             note_count(courses.len())
         });
@@ -1032,7 +1042,8 @@ impl Desktop {
                                 .get(&course.dir)
                                 .is_some_and(|location| available.contains(&location.root))
                     });
-                if !in_scope || !course.title.to_lowercase().contains(query) {
+                if !in_scope || (!query.is_empty() && !course.title.to_lowercase().contains(query))
+                {
                     return None;
                 }
                 let matches_folder = match self.library(cx).folder_filter {
@@ -1139,7 +1150,7 @@ impl Desktop {
     }
 
     /// The narrow window's folder navigation: the same tree, in a sheet.
-    fn places_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn places_sheet(&self, nav_counts: &NavCounts, cx: &mut Context<Self>) -> impl IntoElement {
         let desktop = cx.weak_entity();
         MaterialSideSheet::new("library-places-sheet")
             .modal(true)
@@ -1152,12 +1163,11 @@ impl Desktop {
                     cx.notify();
                 });
             })
-            .child(
-                div()
-                    .pl(rem(8.))
-                    .pr(rem(16.))
-                    .child(self.folder_tree(ColorRole::SURFACE_CONTAINER_LOW, cx)),
-            )
+            .child(div().pl(rem(8.)).pr(rem(16.)).child(self.folder_tree(
+                ColorRole::SURFACE_CONTAINER_LOW,
+                nav_counts,
+                cx,
+            )))
     }
 
     /// The selected place's name and item count, its folder commands and
@@ -1223,6 +1233,7 @@ impl Desktop {
         items: Vec<LibraryItem>,
         columns: Option<usize>,
         rem_px: f32,
+        nav_counts: Rc<NavCounts>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let keys = items.iter().map(LibraryItem::key).collect();
@@ -1257,7 +1268,7 @@ impl Desktop {
             let focus = focus.get(index).cloned();
             desktop
                 .update(cx, |this, cx| {
-                    this.library_item(item, index, last, focus, columns, cx)
+                    this.library_item(item, index, last, focus, columns, &nav_counts, cx)
                 })
                 .unwrap_or_else(|_| div().into_any_element())
         })
@@ -1291,6 +1302,7 @@ impl Desktop {
         last: bool,
         focus: Option<FocusHandle>,
         columns: Option<usize>,
+        nav_counts: &NavCounts,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match item {
@@ -1356,7 +1368,7 @@ impl Desktop {
             .into_any_element(),
             LibraryItem::Empty => self.library_empty(cx).into_any_element(),
             LibraryItem::Folders(root, parent) => self
-                .folder_rows(root, *parent, columns.unwrap_or(1), cx)
+                .folder_rows(root, *parent, columns.unwrap_or(1), nav_counts, cx)
                 .unwrap_or_else(div)
                 .into_any_element(),
             LibraryItem::GroupHeader {
@@ -1762,7 +1774,7 @@ impl Desktop {
     /// then the title and its line. The card is one action: reading the note.
     fn note_card(&self, course: &Rc<Course>, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let scale = TileScale::Compact;
-        let commands = self.note_commands(course, cx);
+        let commands = self.note_commands(course, index, cx);
         let open = course.clone();
         let cover = cover(course.thumbnail.clone(), symbols::description())
             .rounded(RADIUS_LARGE)
@@ -1796,7 +1808,7 @@ impl Desktop {
                     .mr(-rem(8.))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(self.note_commands_button(course, index, false, cx)),
+                    .child(self.note_commands_button(course, index, commands.clone(), false)),
             );
         let card = MaterialCard::new(("note-card", index), CardVariant::Surface)
             .rounded(TILE_RADIUS)
@@ -1847,10 +1859,7 @@ impl Desktop {
                 .min_w_0(),
             )
             .children(self.course_read_error(course, index, cx))
-            .children(
-                self.exports
-                    .update(cx, |exports, cx| exports.feedback(course, cx)),
-            )
+            .children(NoteExports::feedback(&self.exports, course, cx))
             .on_drag(note_drag(course), |drag, _, _, cx| cx.new(|_| drag.clone()))
             .map(|card| self.reorderable(card, index, [true; 4], cx))
             .into_any_element()
@@ -1866,13 +1875,12 @@ impl Desktop {
         let course = &course;
         let scale = TileScale::Regular;
         let home = self.page != Page::Library;
-        let commands = self.note_commands(course, cx);
+        let commands = self.note_commands(course, index, cx);
         let details: Vec<Div> = self
             .course_read_error(course, index, cx)
             .into_iter()
             .chain(
-                self.exports
-                    .update(cx, |exports, cx| exports.feedback(course, cx))
+                NoteExports::feedback(&self.exports, course, cx)
                     .map(|feedback| feedback.px(rem(16.)).pb(rem(12.))),
             )
             .collect();
@@ -1932,7 +1940,12 @@ impl Desktop {
                             if home {
                                 row.child(tile_chevron())
                             } else {
-                                row.child(self.note_commands_button(course, index, false, cx))
+                                row.child(self.note_commands_button(
+                                    course,
+                                    index,
+                                    commands.clone(),
+                                    false,
+                                ))
                             }
                         }),
                 );
@@ -2985,18 +2998,10 @@ impl Desktop {
     }
 
     /// The note menu's commands that move it earlier and later, when it can move.
-    fn note_move_commands(&self, course: &Course, cx: &mut Context<Self>) -> Vec<Command> {
+    fn note_move_commands(&self, index: usize, cx: &mut Context<Self>) -> Vec<Command> {
         if !self.can_reorder(cx) {
             return Vec::new();
         }
-        let Some(index) = self
-            .library(cx)
-            .courses
-            .iter()
-            .position(|item| item.dir == course.dir)
-        else {
-            return Vec::new();
-        };
         let Some((position, length)) = self
             .library_ui
             .note_runs

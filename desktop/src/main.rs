@@ -350,11 +350,9 @@ impl Desktop {
                                 });
                             }
                             this.invalidate_source();
+                            this.work
+                                .update(cx, |work, _| work.save_draft_later(Instant::now()));
                         }
-                    }
-                    if field == Field::Source {
-                        this.work
-                            .update(cx, |work, _| work.save_draft_later(Instant::now()));
                     }
                     if field == Field::Search {
                         this.library_ui.list.scroll_to(ListOffset {

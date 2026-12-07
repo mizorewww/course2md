@@ -134,28 +134,26 @@ impl Records {
         }
     }
 
-    /// Where `path` is filed, as the folder picker and the reader's crumb show it.
-    pub fn folder_context(&self, path: &Path) -> FolderContext {
+    /// Where `path` is filed: the folder path label for the reader's crumb, or `None`
+    /// when folder records failed to load. Avoids materializing the full folder tree.
+    pub fn folder_label(&self, path: &Path) -> Option<String> {
+        let (_, _, load_error, label) = self.resolve_folder_summary(path);
+        load_error.is_none().then_some(label)
+    }
+
+    fn resolve_folder_summary(
+        &self,
+        path: &Path,
+    ) -> (PathBuf, Option<u64>, Option<String>, String) {
         let library = &self.library;
-        let storage = library
-            .courses
-            .iter()
-            .find(|course| course.dir == *path)
-            .map(|course| course.dir.clone())
-            .unwrap_or_else(|| path.to_path_buf());
-        let root = library
-            .view_cache
-            .locations
-            .get(&storage)
+        let location = library.view_cache.locations.get(path);
+        let root = location
             .map(|location| location.root.clone())
             .unwrap_or_else(|| library.root.clone());
         let loaded = library.indexes.get(&root);
         let checking = loaded.is_none() && library.loading;
         let load_error = (loaded.is_none() && !checking).then(|| folders_unavailable().to_owned());
-        let folder = library
-            .view_cache
-            .locations
-            .get(&storage)
+        let folder = location
             .filter(|location| location.root == root)
             .and_then(|location| loaded?.folder_key(&location.relative));
         let label = if checking {
@@ -170,6 +168,13 @@ impl Records {
         } else {
             c2m_i18n::tr!("未分类").into()
         };
+        (root, folder, load_error, label)
+    }
+
+    /// Where `path` is filed, as the folder picker and the reader's crumb show it.
+    pub fn folder_context(&self, path: &Path) -> FolderContext {
+        let (root, folder, load_error, label) = self.resolve_folder_summary(path);
+        let loaded = self.library.indexes.get(&root);
         FolderContext {
             root,
             folder,

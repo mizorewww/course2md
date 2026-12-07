@@ -227,10 +227,19 @@ impl RenderOnce for ContextMenuScope {
 
 /// Note counts shown beside the navigation's places.
 #[derive(Default)]
-struct NavCounts {
+pub(crate) struct NavCounts {
     all: usize,
     unfiled: HashMap<PathBuf, usize>,
     folders: HashMap<(PathBuf, u64), usize>,
+}
+
+impl NavCounts {
+    pub(crate) fn folder_count(&self, root: &Path, id: u64) -> usize {
+        self.folders
+            .get(&(root.to_path_buf(), id))
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 /// A place in the tree: every note, a library's top level, or a folder.
@@ -499,7 +508,7 @@ impl Desktop {
     /// Notes per place for the navigation: every note, each library's
     /// unfiled notes and each folder's notes including its subfolders', so
     /// 全部笔记 is 未分类 plus the top folders and the folder page agrees.
-    fn nav_counts(&self, cx: &App) -> NavCounts {
+    pub(crate) fn nav_counts(&self, cx: &App) -> NavCounts {
         let mut counts = NavCounts {
             all: self.library(cx).courses.len(),
             ..NavCounts::default()
@@ -526,15 +535,6 @@ impl Desktop {
             }
         }
         counts
-    }
-
-    /// A folder's notes, its subfolders' included, as its navigation row counts them.
-    pub(crate) fn folder_note_count(&self, root: &Path, id: u64, cx: &App) -> usize {
-        self.nav_counts(cx)
-            .folders
-            .get(&(root.to_path_buf(), id))
-            .copied()
-            .unwrap_or(0)
     }
 
     /// The selected place's name for the page title, and the library it is
@@ -784,8 +784,12 @@ impl Desktop {
 
     /// The folder navigation: every note, each library's unfiled notes and its
     /// nested folders, then a new-folder action. `ground` is the surface it sits on.
-    pub(crate) fn folder_tree(&self, ground: ColorRole, cx: &mut Context<Self>) -> Div {
-        let counts = self.nav_counts(cx);
+    pub(crate) fn folder_tree(
+        &self,
+        ground: ColorRole,
+        counts: &NavCounts,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let libraries = self.tree_libraries(cx);
         let several = libraries.len() > 1;
         let nested = libraries.iter().any(|(_, _, library)| {
@@ -909,7 +913,7 @@ impl Desktop {
     }
 
     /// The navigation beside the notes, scrolling on its own.
-    pub(crate) fn folder_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn folder_sidebar(&self, counts: &NavCounts, cx: &mut Context<Self>) -> AnyElement {
         div()
             .relative()
             .w(rem(FOLDER_SIDEBAR))
@@ -923,7 +927,7 @@ impl Desktop {
                     .overflow_y_scroll()
                     .track_scroll(&self.library_ui.folder_tree_scroll)
                     .pb(rem(24.))
-                    .child(self.folder_tree(ColorRole::SURFACE_CONTAINER, cx)),
+                    .child(self.folder_tree(ColorRole::SURFACE_CONTAINER, counts, cx)),
             )
             .child(Scrollbar::vertical(&self.library_ui.folder_tree_scroll))
             .into_any_element()
@@ -935,6 +939,7 @@ impl Desktop {
         root: &Path,
         parent: Option<u64>,
         columns: usize,
+        counts: &NavCounts,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let library = self.library(cx).indexes.get(root)?.clone();
@@ -942,12 +947,11 @@ impl Desktop {
         if children.is_empty() {
             return None;
         }
-        let counts = self.nav_counts(cx).folders;
         let rows: Vec<_> = children
             .into_iter()
             .map(|id| {
                 // The same count as the folder's row in the navigation.
-                let notes = counts.get(&(root.to_path_buf(), id)).copied().unwrap_or(0);
+                let notes = counts.folder_count(root, id);
                 let name: SharedString = library.folders[&id].clone().into();
                 let commands = self.folder_commands(root, id, cx);
                 let open_root = root.to_path_buf();
