@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.20"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3391,7 +3391,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.12.0"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -3423,8 +3423,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit-material"
-version = "0.5.0"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+version = "0.5.1"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "gpui-base",
  "gpui-fast",
@@ -3438,7 +3438,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-material-color"
 version = "0.1.1"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "serde",
 ]
@@ -3471,7 +3471,7 @@ checksum = "124f5f8f97c034ca4666123891d2869625523770eae849958614594370068706"
 [[package]]
 name = "gpui-pre"
 version = "0.3.15"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3543,7 +3543,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.15"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3882,7 +3882,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-web"
 version = "0.3.15"
-source = "git+https://github.com/mizorewww/gpui-kit-material?rev=898ae35bde18e759676a06f705c4e38dad79124f#898ae35bde18e759676a06f705c4e38dad79124f"
+source = "git+https://github.com/mizorewww/gpui-kit-material?rev=011f635f1e9bc9d1383d30653a515cb5a1ca09be#011f635f1e9bc9d1383d30653a515cb5a1ca09be"
 dependencies = [
  "anyhow",
  "async-channel",
