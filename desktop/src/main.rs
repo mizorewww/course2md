@@ -844,6 +844,16 @@ impl Desktop {
         }
         self.poll_storage(cx);
         self.poll_workspace(cx);
+        if let Some(error) = self
+            .records
+            .read(cx)
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.take_async_error())
+        {
+            self.workspace_error = Some(course2md::tr!("任务记录尚未保存：{}", error));
+            cx.notify();
+        }
         if self.work.read(cx).draft_due(Instant::now()) {
             self.save_current_draft(cx);
         }
@@ -918,7 +928,7 @@ impl Desktop {
         }
         if commit
             && let Some(workspace) = &self.records.read(cx).workspace
-            && let Err(error) = workspace.commit()
+            && let Err(error) = workspace.commit_async()
         {
             self.workspace_error =
                 Some(course2md::tr!("任务进度尚未保存：{}", format!("{error:#}")));
@@ -1064,7 +1074,7 @@ impl Desktop {
                         }
                         let note_dir = preview.course.dir.clone();
                         let saved = this.with_workspace(cx, |workspace| {
-                            workspace.transaction(|state| {
+                            workspace.transaction_async(|state| {
                                 for task in &mut state.tasks {
                                     if task.note_dir.as_ref() == Some(&note_dir) {
                                         task.unread = false;

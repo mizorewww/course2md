@@ -117,6 +117,22 @@ pub fn edit_current_draft(
     workspace: &mut workspace::Workspace,
     edit: impl FnOnce(&mut workspace::Draft),
 ) -> Result<bool> {
+    edit_current_draft_inner(workspace, edit, false)
+}
+
+/// Like [`edit_current_draft`], flushing on the ordered coalescing background writer.
+pub fn edit_current_draft_async(
+    workspace: &mut workspace::Workspace,
+    edit: impl FnOnce(&mut workspace::Draft),
+) -> Result<bool> {
+    edit_current_draft_inner(workspace, edit, true)
+}
+
+fn edit_current_draft_inner(
+    workspace: &mut workspace::Workspace,
+    edit: impl FnOnce(&mut workspace::Draft),
+    async_save: bool,
+) -> Result<bool> {
     let current = workspace
         .state
         .draft()
@@ -128,12 +144,17 @@ pub fn edit_current_draft(
         return Ok(false);
     }
     next.updated = workspace::now();
-    workspace.transaction(|state| {
+    let apply = |state: &mut workspace::State| {
         *state
             .draft_mut()
             .context(c2m_i18n::tr!("没有可保存的输入"))? = next;
         Ok(())
-    })?;
+    };
+    if async_save {
+        workspace.transaction_async(apply)?;
+    } else {
+        workspace.transaction(apply)?;
+    }
     Ok(true)
 }
 

@@ -940,7 +940,7 @@ impl ReaderPage {
             return;
         }
         if let Some(Err(error)) = self.with_workspace(cx, |workspace| {
-            workspace.transaction(|state| {
+            workspace.transaction_async(|state| {
                 state.positions.insert(key.clone(), position.clone());
                 Ok(())
             })

@@ -62,6 +62,25 @@ impl Desktop {
         }
     }
 
+    /// High-frequency non-destructive workspace update flushed on the coalescing background writer.
+    pub(crate) fn transact_async<T>(
+        &mut self,
+        failure: &str,
+        edit: impl FnOnce(&mut workspace::State) -> Result<T>,
+        cx: &mut App,
+    ) -> Option<T> {
+        let result = self.records.change(cx, |records, _| {
+            Some(records.workspace.as_mut()?.transaction_async(edit))
+        })?;
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.report(failure, error);
+                None
+            }
+        }
+    }
+
     fn report(&mut self, failure: &str, error: anyhow::Error) {
         self.workspace_error = Some(failure.replacen("{}", &format!("{error:#}"), 1));
     }
@@ -96,7 +115,8 @@ impl Desktop {
         edit: impl FnOnce(&mut workspace::Draft),
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(edited) = self.with_workspace(cx, |workspace| edit_current_draft(workspace, edit))
+        let Some(edited) =
+            self.with_workspace(cx, |workspace| edit_current_draft_async(workspace, edit))
         else {
             return false;
         };
@@ -1028,7 +1048,7 @@ impl Desktop {
             self.tasks
                 .update(cx, |page, _| page.close_task_details(&previous));
         }
-        self.transact(
+        self.transact_async(
             course2md::tr!("任务选择尚未保存：{}"),
             |state| {
                 state.selected_task = Some(id.to_owned());
