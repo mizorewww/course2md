@@ -41,7 +41,7 @@ pub(crate) fn render_html_block_with_cache(
     math_cache: &mut crate::math::MathHtmlCache,
 ) -> String {
     let mut out = format!(
-        "{SUMMARY_BEGIN}<section class=\"summary\"><h2>📝 {}</h2>",
+        "{SUMMARY_BEGIN}<section class=\"summary\"><h2>{}</h2>",
         crate::render::esc(tr!("视频摘要"))
     );
     out.push_str(&format!(
@@ -182,6 +182,23 @@ mod tests {
         assert!(
             with.find("<section class=\"summary\">").unwrap() < with.find("<section>").unwrap()
         );
+    }
+
+    #[test]
+    fn html_summary_heads_without_an_icon_glyph() {
+        let sm = Summary {
+            tldr: "概述".into(),
+            key_points: vec!["要点".into()],
+            outline: vec![],
+        };
+        let mut math_cache = crate::math::MathHtmlCache::new();
+        let html = render_html_block_with_cache(&sm, &mut math_cache);
+        assert!(
+            html.contains(&format!("<h2>{}</h2>", crate::render::esc(tr!("视频摘要")))),
+            "{html}"
+        );
+        assert!(!html.contains('📝'), "{html}");
+        assert!(render_md_block(&sm).contains("## 📝 "));
     }
 
     #[test]
