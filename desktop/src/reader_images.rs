@@ -626,7 +626,11 @@ mod tests {
         assert!(decode(&jpeg, Size::thumbnail(256.)).is_none());
     }
 
-    struct Painted(Arc<RenderImage>);
+    /// Draws its image while `shown`, and keeps it alive either way.
+    struct Painted {
+        image: Arc<RenderImage>,
+        shown: bool,
+    }
 
     impl gpui::Render for Painted {
         fn render(
@@ -634,8 +638,11 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            use gpui::Styled as _;
-            gpui::img(self.0.clone()).size(gpui::px(64.))
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size(gpui::px(64.)).children(
+                self.shown
+                    .then(|| gpui::img(self.image.clone()).size(gpui::px(64.))),
+            )
         }
     }
 
@@ -656,7 +663,10 @@ mod tests {
             );
             images.any_ready(&key.0).unwrap()
         });
-        let window = cx.add_window(|_, _| Painted(image.clone()));
+        let window = cx.add_window(|_, _| Painted {
+            image: image.clone(),
+            shown: true,
+        });
         cx.run_until_parked();
         let painted = window
             .update(cx, |_, window, _| window.has_image_atlas_entry(&image))
@@ -664,6 +674,21 @@ mod tests {
         assert!(painted);
         // The reader clears its cache while its own window is being updated.
         window.update(cx, |_, _, cx| images.clear(cx)).unwrap();
+        cx.run_until_parked();
+        // The engine keeps a texture the window still draws...
+        let kept_while_drawn = window
+            .update(cx, |_, window, _| window.has_image_atlas_entry(&image))
+            .unwrap();
+        assert!(kept_while_drawn);
+        // ...and frees it on the first frame without it. The view still holds the
+        // image, and one small frame is under the atlas budget, so only the release
+        // reaching this window frees it.
+        window
+            .update(cx, |view, _, cx| {
+                view.shown = false;
+                cx.notify();
+            })
+            .unwrap();
         cx.run_until_parked();
         let still_painted = window
             .update(cx, |_, window, _| window.has_image_atlas_entry(&image))
