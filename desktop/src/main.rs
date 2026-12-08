@@ -1313,7 +1313,7 @@ fn main() {
         // stopped ticking) was not ported: the kit restarts the link on occlusion and
         // screen changes, and nothing here needs frames while occluded. Port it only if
         // a frozen window is ever seen.
-        gpui_kit::open_window(
+        let window = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(window_bounds),
                 window_min_size: Some(min_size),
@@ -1386,8 +1386,14 @@ fn main() {
                 });
                 view
             },
-        )
-        .expect(course2md::tr!("无法创建 course2md 窗口"));
+        );
+        // The window opens asynchronously; failing to create it is still fatal.
+        cx.spawn(async move |_| {
+            window
+                .await
+                .expect(course2md::tr!("无法创建 course2md 窗口"));
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
