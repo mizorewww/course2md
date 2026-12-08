@@ -50,7 +50,7 @@ gpui-kit = { version = "0.12.0", features = ["gpui-fast"] }
 gpui-base = "0.12.0"
 # Renovate moves this to each new gpui-kit-material release tag, and the automated port
 # (.github/upstream-port.md) moves every gpui-kit-material revision here to it.
-# gpui-kit-material release: material-v0.5.1
+# gpui-kit-material release: material-v0.6.0
 gpui-kit-material = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "011f635f1e9bc9d1383d30653a515cb5a1ca09be", default-features = false, features = ["serde", "gpui-fast"] }
 gpui-kit-material-color = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "011f635f1e9bc9d1383d30653a515cb5a1ca09be", features = ["serde"] }
 # The release gpui-kit-material depends on.
