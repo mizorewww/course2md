@@ -7,6 +7,33 @@ use crate::tr;
 use std::fmt::Write as _;
 use std::path::Path;
 
+const HTML_STYLE: &str = "\
+:root { color-scheme: light dark; --bg: #ffffff; --surface: #f4f6fa; --fg: #1a1b20; --muted: #555861; --link: #1d4ed8; --border: #ccd2dd; }
+@media (prefers-color-scheme: dark) { :root { --bg: #121418; --surface: #1c1f26; --fg: #e4e6ec; --muted: #a6aab5; --link: #93b4ff; --border: #333a45; } }
+body { max-width: 680px; margin: 0 auto; padding: 2rem 1.25rem 3rem; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, sans-serif; line-height: 1.7; }
+header { margin-bottom: 2rem; padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+header h1 { font-size: 1.75rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; margin: 0 0 0.5rem; }
+header p { color: var(--muted); font-size: 0.875rem; line-height: 1.5; margin: 0; }
+section { margin: 2.5rem 0; }
+section h2 { font-size: 1.25rem; font-weight: 600; line-height: 1.25; margin: 0 0 0.75rem; }
+a { color: var(--link); }
+section h2 a { text-decoration: none; }
+section h3 { font-size: 1rem; font-weight: 600; line-height: 1.3; margin: 1.25rem 0 0.5rem; }
+section.summary { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; margin: 0 0 2.5rem; }
+section.summary h2 { margin: 0 0 0.6rem; }
+section.summary p.mute { color: var(--muted); font-size: 0.9375rem; line-height: 1.65; margin: 0 0 1rem; }
+.mute { color: var(--muted); }
+img { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; margin: 0 0 1rem; }
+p { margin: 0 0 0.9rem; }
+p:has(+ p.translation) { margin-bottom: 0.25rem; }
+p.translation { color: var(--muted); font-size: 0.9375rem; line-height: 1.65; margin: 0 0 1.2rem; padding-left: 0.75rem; border-left: 2px solid var(--border); }
+ul { padding-left: 1.25rem; margin: 0 0 0.75rem; }
+li { margin: 0.35rem 0; line-height: 1.6; }
+.math { display: inline-block; }
+.math svg { display: block; }
+.math.display { display: block; margin: 0.6rem auto; max-width: 100%; }
+";
+
 fn source_url(meta: &VideoMeta) -> String {
     let source = meta.webpage_url.trim();
     if meta.extractor == "local" {
@@ -267,9 +294,10 @@ pub(crate) fn render_html_with_cache(
         body.push_str("</section>\n");
     }
     format!(
-        "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{title}</title>\n<style>\n:root {{ color-scheme: light dark; }}\nbody {{ max-width: 920px; margin: 0 auto; padding: 1rem; font-family: system-ui, -apple-system, sans-serif; line-height: 1.7; }}\nheader h1 {{ font-size: 1.5rem; }}\nheader p {{ color: #888; }}\nsection {{ margin: 2rem 0; }}\nsection h2 {{ font-size: 1rem; font-weight: 600; }}\nsection h2 a {{ color: #0969da; text-decoration: none; }}\nimg {{ max-width: 100%; border: 1px solid #8884; border-radius: 6px; }}\np {{ margin: .4rem 0; }}\np.translation {{ color: #777; margin-top: 0; }}\n.math {{ display: inline-block; }}\n.math svg {{ display: block; }}\n.math.display {{ display: block; margin: .6rem auto; max-width: 100%; }}\n</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
+        "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{title}</title>\n<style>\n{style}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         title = esc(&meta.title),
         lang = document_language(sections),
+        style = HTML_STYLE,
     )
 }
 
@@ -421,6 +449,43 @@ mod tests {
             "正文直接成段，不再用「」对话包裹"
         );
         assert!(!html.contains("「你好」"));
+    }
+
+    #[test]
+    fn both_schemes_keep_wcag_aa_contrast() {
+        let (light, dark) = HTML_STYLE
+            .split_once("@media (prefers-color-scheme: dark)")
+            .expect("dark scheme override");
+        for (scheme, block) in [("light", light), ("dark", dark)] {
+            let color = |name: &str| {
+                let key = format!("--{name}: #");
+                let start =
+                    block.find(&key).unwrap_or_else(|| panic!("{scheme} {key}")) + key.len();
+                block[start..start + 6].to_string()
+            };
+            for ground in [color("bg"), color("surface")] {
+                for name in ["fg", "muted", "link"] {
+                    let ratio = contrast(&color(name), &ground);
+                    assert!(ratio >= 4.5, "{scheme} --{name} on #{ground}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let luminance = |hex: &str| {
+            let channel = |at: usize| {
+                let value = u8::from_str_radix(&hex[at..at + 2], 16).unwrap() as f64 / 255.;
+                if value <= 0.03928 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
