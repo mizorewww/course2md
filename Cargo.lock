@@ -994,6 +994,7 @@ dependencies = [
  "c2m-protocol",
  "c2m-test-http",
  "dialoguer",
+ "image",
  "open",
  "serde",
  "serde_json",
