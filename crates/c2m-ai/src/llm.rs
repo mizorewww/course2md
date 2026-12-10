@@ -1134,140 +1134,6 @@ fn build_chat_body(
     ))
 }
 
-/// 从模型输出提取校对结果。约定契约为顶层对象 {"segments":[{"id":n,"text":"..."}]}
-/// （与 response_format=json_object 一致）；兼容模型无视指令仍返回
-/// 顶层数组的情况。两者都容忍代码围栏、前后杂文与尾逗号。
-pub fn parse_segments(content: &str) -> Option<Vec<(usize, String)>> {
-    extract_json_object(content)
-        .and_then(|object| parse_items(object.get("segments")?.as_array()?))
-        .or_else(|| parse_id_text_pairs(content))
-}
-
-/// 首个 `open` 到末个 `close` 之间（含两端）的文本。
-fn between(content: &str, open: char, close: char) -> Option<&str> {
-    let (start, end) = (content.find(open)?, content.rfind(close)?);
-    (end > start).then(|| &content[start..=end])
-}
-
-fn tolerant_json(slice: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(slice)
-        .or_else(|_| serde_json::from_str(&clean_trailing_commas(slice)))
-        .ok()
-}
-
-/// 截取首个 { 到末个 } 解析为 JSON 对象；容忍尾逗号。
-pub fn extract_json_object(content: &str) -> Option<serde_json::Value> {
-    tolerant_json(between(content, '{', '}')?)
-}
-
-/// 从模型输出提取 [{"id":n,"text":"..."}]（容忍代码围栏、前后杂文、尾逗号与个别坏项）。
-fn parse_id_text_pairs(content: &str) -> Option<Vec<(usize, String)>> {
-    let slice = between(content, '[', ']')?;
-    tolerant_json(slice)
-        .and_then(|items| parse_items(items.as_array()?))
-        .or_else(|| lenient_scan(slice))
-}
-
-/// A model that writes `\frac` or `\times` unescaped in JSON gets a form feed
-/// or tab back from the parser. Those characters never belong in a transcript,
-/// so before a letter they are restored to the LaTeX command they came from;
-/// a newline is restored only inside a `$` formula, where it cannot be prose.
-pub(crate) fn restore_latex(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_math = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let letter_follows = chars.peek().is_some_and(char::is_ascii_alphabetic);
-        let escape = match c {
-            '\u{8}' => Some('b'),
-            '\u{c}' => Some('f'),
-            '\t' => Some('t'),
-            '\r' => Some('r'),
-            '\n' if in_math => Some('n'),
-            _ => None,
-        };
-        match escape {
-            Some(letter) if letter_follows => {
-                out.push('\\');
-                out.push(letter);
-            }
-            _ => {
-                if c == '$' && !out.ends_with('\\') {
-                    // `$$` opens or closes one display formula.
-                    if chars.peek() == Some(&'$') {
-                        out.push(chars.next().unwrap_or('$'));
-                    }
-                    in_math = !in_math;
-                }
-                out.push(c);
-            }
-        }
-    }
-    out
-}
-
-/// One `{"id":…,"text":…}` item. Only a string is a text: a `null` one is not
-/// an answer for that paragraph (it is asked again), and only an explicit ""
-/// removes a filler paragraph.
-fn segment(item: &serde_json::Value) -> Option<(usize, String)> {
-    let id = item.get("id")?.as_u64()? as usize;
-    Some((id, restore_latex(item.get("text")?.as_str()?)))
-}
-
-fn parse_items(items: &[serde_json::Value]) -> Option<Vec<(usize, String)>> {
-    items
-        .iter()
-        .map(segment)
-        .collect::<Option<Vec<_>>>()
-        .filter(|items| !items.is_empty())
-}
-
-fn clean_trailing_commas(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_string {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-        } else if ch == '"' {
-            in_string = true;
-            out.push(ch);
-        } else if ch == ',' && matches!(chars.clone().find(|c| !c.is_whitespace()), Some('}' | ']'))
-        {
-            // Repair syntax only; commas inside transcript strings are data.
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// 逐个扫描 {...} 对象，坏项跳过；能取到至少一项即返回。
-fn lenient_scan(s: &str) -> Option<Vec<(usize, String)>> {
-    let mut out = vec![];
-    let mut at = 0;
-    while let Some(start) = s[at..].find('{').map(|offset| at + offset) {
-        let mut values =
-            serde_json::Deserializer::from_str(&s[start..]).into_iter::<serde_json::Value>();
-        at = match values.next() {
-            Some(Ok(value)) => {
-                out.extend(segment(&value));
-                start + values.byte_offset()
-            }
-            _ => start + 1,
-        };
-    }
-    (!out.is_empty()).then_some(out)
-}
-
 /// One AI step's requests: the service, its connection pool and the ledger.
 pub(crate) struct Chat<'a> {
     agent: ureq::Agent,
@@ -2074,26 +1940,6 @@ mod tests {
     }
 
     #[test]
-    fn unescaped_latex_commands_survive_json_parsing() {
-        // `{"text":"$\frac{a}{b}\times c$"}` written without escaping the backslashes.
-        let content = "{\"segments\":[{\"id\":0,\"text\":\"面积 $\\frac{a}{b}\\times c$ 与 $$\\neq 0$$\\n下一句\"}]}";
-        let parsed = parse_segments(content).unwrap();
-        assert_eq!(
-            parsed[0].1,
-            "面积 $\\frac{a}{b}\\times c$ 与 $$\\neq 0$$\n下一句"
-        );
-        // Properly escaped LaTeX is left as written.
-        assert_eq!(restore_latex("$\\frac{1}{2}$"), "$\\frac{1}{2}$");
-    }
-
-    #[test]
-    fn trailing_comma_repair_preserves_transcript_literals() {
-        let input = r#"{"segments":[{"id":0,"text":"literal ,} and ,] and \"quoted\"", }, ] }"#;
-        let parsed = parse_segments(input).unwrap();
-        assert_eq!(parsed[0].1, "literal ,} and ,] and \"quoted\"");
-    }
-
-    #[test]
     fn endpoint_join() {
         assert_eq!(
             endpoint("https://api.deepseek.com/v1"),
@@ -2192,20 +2038,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_pairs_tolerates_trailing_commas_and_bad_items() {
-        // 尾逗号（推理模型常见输出）
-        let got = parse_id_text_pairs("[{\"id\":0,\"text\":\"a\",},{\"id\":1,\"text\":\"b\",},]")
-            .unwrap();
-        assert_eq!(got, vec![(0, "a".into()), (1, "b".into())]);
-        // 个别坏项：跳过而不丢弃整批
-        let got = parse_id_text_pairs(
-            "[{\"id\":0,\"text\":\"a\"},{\"id\":\"oops\"},{\"id\":2,\"text\":\"c\"}]",
-        )
-        .unwrap();
-        assert_eq!(got, vec![(0, "a".into()), (2, "c".into())], "坏项应被跳过");
-    }
-
-    #[test]
     fn chat_body_text_vs_vision() {
         let s = test_settings();
         let items = ["hello"];
@@ -2227,35 +2059,6 @@ mod tests {
         assert!(sys.starts_with("课程概述"), "全局共享前缀位于 system 开头");
         assert!(sys.contains("课件高清截图"), "带图时系统提示说明截图用途");
         assert!(sys.contains("NO_CHANGES"), "系统提示声明 Hashline 稀疏协议");
-    }
-
-    #[test]
-    fn parse_segments_object_contract() {
-        // 契约路径：顶层对象 {"segments":[...]}
-        let got =
-            parse_segments("{\"segments\":[{\"id\":0,\"text\":\"a\"},{\"id\":1,\"text\":\"b\"}]}")
-                .unwrap();
-        assert_eq!(got, vec![(0, "a".into()), (1, "b".into())]);
-        // 容忍围栏 + 尾逗号
-        let got =
-            parse_segments("```json\n{\"segments\":[{\"id\":0,\"text\":\"a\"},]}\n```").unwrap();
-        assert_eq!(got, vec![(0, "a".into())]);
-        // 兼容路径：模型无视指令仍返回顶层数组
-        let got = parse_segments("[{\"id\":0,\"text\":\"a\"}]").unwrap();
-        assert_eq!(got, vec![(0, "a".into())]);
-        assert!(parse_segments("{\"segments\":[]}").is_none());
-        assert!(parse_segments(tr!("没有 JSON")).is_none());
-    }
-
-    #[test]
-    fn parse_id_pairs_tolerates_fences() {
-        let got = parse_id_text_pairs(
-            "```json\n[{\"id\":0,\"text\":\"a\"},{\"id\":1,\"text\":\"b\"}]\n```",
-        )
-        .unwrap();
-        assert_eq!(got, vec![(0, "a".into()), (1, "b".into())]);
-        assert!(parse_id_text_pairs(tr!("没有数组")).is_none());
-        assert!(parse_id_text_pairs("[]").is_none());
     }
 
     fn speech(text: &str) -> TranscriptEvent {
