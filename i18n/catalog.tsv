@@ -43,7 +43,6 @@ YouTube 账号	YouTube 账号	YouTube account	YouTube 帳號	YouTube アカウ�
 - npu  需要 uv，或装好 openvino-genai 的 Python / Intel NPU transcription needs uv, or Python with openvino-genai installed	- npu  需要 uv，或装好 openvino-genai 的 Python	- npu  Intel NPU transcription needs uv, or Python with openvino-genai installed	- npu  需要 uv，或已安裝 openvino-genai 的 Python	- npu  Intel NPU での音声認識には uv、または openvino-genai をインストールした Python が必要です
 --login 后只能跟视频链接或本地视频路径 / After --login, provide only a video URL or local file path	--login 后只能跟视频链接或本地视频路径	After --login, provide only a video URL or local file path	--login 後只能接影片連結或本機影片路徑	--login の後には動画のリンクまたはローカル動画のパスのみ指定できます
 <li><b>{}</b> {}：{}</li>	<li><b>{}</b> {}：{}</li>	<li><b>{}</b> {}: {}</li>	<li><b>{}</b> {}：{}</li>	<li><b>{}</b> {}：{}</li>
-== 第 {} 段摘要 ==\n	== 第 {} 段摘要 ==\n	== Summary of segment {} ==\n	== 第 {} 段摘要 ==\n	== セグメント {} の要約 ==\n
 AI 处理	AI 处理	AI processing	AI 處理	AI 処理
 AI 并发请求数需要在 1 到 64 之间	AI 并发请求数需要在 1 到 64 之间	AI concurrent requests must be between 1 and 64	AI 並行請求數需要在 1 到 64 之間	AI 同時リクエストの数は 1 ～ 64 である必要があります。
 AI 服务	AI 服务	AI service	AI 服務	AI サービス
@@ -133,7 +132,6 @@ OpenAI Codex 订阅	OpenAI Codex 订阅	OpenAI Codex subscription	OpenAI Codex �
 OpenAI 兼容服务	OpenAI 兼容服务	OpenAI-compatible service	OpenAI 相容服務	OpenAI互換サービス
 OpenVINO 模型 XML 和权重 / OpenVINO model XML and weights	OpenVINO 模型 XML 和权重	OpenVINO model XML and weights	OpenVINO 模型 XML 和權重	OpenVINO モデルの XML と重み
 ROI 百分比必须在 0–100 / ROI percentages must be between 0 and 100	ROI 百分比必须在 0–100	ROI percentages must be between 0 and 100	ROI 百分比必須在 0–100	ROI パーセンテージは 0 ～ 100 の範囲にする必要があります
-UP主/作者：{}\n	UP主/作者：{}\n	Uploader/author: {}\n	UP主/作者：{}\n	投稿者/作成者：{}\n
 [已隐藏凭据]	[已隐藏凭据]	[Credentials hidden]	[已隱藏憑證]	[認証情報を非表示]
 [已隐藏密钥]	[已隐藏密钥]	[Key hidden]	[已隱藏金鑰]	[キーを非表示]
 asr checkpoint 无身份标记，旧进度作废重算 / asr checkpoint has no identity marker; old progress discarded and recomputed	asr checkpoint 无身份标记，旧进度作废重算	asr checkpoint has no identity marker; old progress discarded and recomputed	asr checkpoint 無身份標記，舊進度作廢重算	asr チェックポイントには ID タグがないため、古い進行状況は無効であり、再計算されます。
@@ -526,7 +524,6 @@ macOS 不允许终端读取 {} 的数据。请在“系统设置 › 隐私与�
 在终端运行	在终端运行	Run in terminal	在終端機執行	ターミナルで実行
 地址	地址	URL	網址	URL
 地址里不能带密钥或 ? # 等附加内容，请把密钥填到 API Key	地址里不能带密钥或 ? # 等附加内容，请把密钥填到 API Key	The URL cannot contain a key or extra parts such as ? or #; enter the key under API Key	網址裡不能帶金鑰或 ? # 等附加內容，請把金鑰填到 API Key	URL にキーや ? # などの追加部分を含めることはできません。キーは API キー欄に入力してください
-坏项应被跳过	坏项应被跳过	Bad items should be skipped	壞項應被跳過	不正な項目はスキップされる必要があります
 基础检查通过；可选服务未进行联网测试 / Basic checks passed; optional services were not tested online.	基础检查通过；可选服务未进行联网测试	Basic checks passed; optional services were not tested online.	基礎檢查通過；可選服務未進行連網測試	基本検査に合格しました。オプション サービスはオンラインでテストされていません
 处理中	处理中	In progress	處理中	処理中
 备份与核验记录不一致，未清理任何文件	备份与核验记录不一致，未清理任何文件	The backup and verification records are inconsistent and no files have been cleaned.	備份與核驗記錄不一致，未清理任何檔案	バックアップと検証のレコードは矛盾しており、ファイルはクリーンアップされていません。
@@ -847,7 +844,6 @@ Z 到 A	Z 到 A	Z to A	Z 到 A	Z から A
 搜索笔记	搜索笔记	Search notes	搜尋筆記	ノートを検索する
 搜索笔记标题	搜索笔记标题	Search note titles	搜尋筆記標題	ノート名を検索
 摘要	摘要	Summary	摘要	要約
-摘要 JSON 无法解析	摘要 JSON 无法解析	Summary JSON cannot be parsed	摘要 JSON 無法解析	要約 JSON を解析できません
 摘要合并未完成，已保存各段已确认结果 / Summary merge failed; completed parts retained	摘要合并未完成，已保存各段已确认结果	Summary merge failed; completed parts retained	摘要合併未完成，已儲存各段已確認結果	要約の結合が完了しませんでした。確認済みの各部分の結果は保存されています。
 操作已完成	操作已完成	Operation completed	操作已完成	操作が完了しました
 操作意外中断，请重试	操作意外中断，请重试	The operation was unexpectedly interrupted, please try again	操作意外中斷，請重試	操作が予期せず中断されました。もう一度お試しください。
@@ -1160,7 +1156,6 @@ Z 到 A	Z 到 A	Z to A	Z 到 A	Z から A
 校对未全部完成（{}/{} 失败），原文已保留	校对未全部完成（{}/{} 失败），原文已保留	Proofreading incomplete ({}/{} failed); original text retained	校對未全部完成（{}/{} 失敗），原文已保留	校正が一部完了していません（{}/{} 件失敗）。元のテキストは保持されています
 校对未全部完成，原文已保留	校对未全部完成，原文已保留	Proofreading did not fully complete; the original text was retained.	校對未全部完成，原文已保留	校正がすべては完了していません。原文は保持されています。
 校对未完成，已保留原文：{}	校对未完成，已保留原文：{}	Proofreading incomplete; the original text was retained: {}	校對未完成，已保留原文：{}	校正が完了していないため、元のテキストが保持されています: {}
-校对结果与原文段落不对应，已保留原文 / Proofread segments do not match the input	校对结果与原文段落不对应，已保留原文	Proofread segments do not match the input	校對結果與原文段落不對應，已保留原文	校正結果は元の段落と一致せず、原文は保持されています。
 样例回应：{}	样例回应：{}	Sample response: {}	範例回應：{}	応答例: {}
 样例未通过，请查看详情	样例未通过，请查看详情	The sample failed. See details.	範例未通過，請查看詳細資料	サンプルが失敗しました。詳細を確認してください
 检查 gpu/cpu 模型文件 / Check downloaded gpu/cpu model files	检查 gpu/cpu 模型文件	Check downloaded gpu/cpu model files	檢查 gpu/cpu 模型檔案	GPU/CPU モデル ファイルを確認する
@@ -1180,7 +1175,6 @@ Z 到 A	Z 到 A	Z to A	Z 到 A	Z から A
 检查识别模型 / Checking speech model	检查识别模型	Checking speech model	檢查辨識模型	音声認識モデルを確認しています
 检查详情	检查详情	Check details	檢查詳情	チェックの詳細
 检查配置	检查配置	Check configuration	檢查設定	設定を確認
-概述：{}\n	概述：{}\n	Overview: {}\n	概述：{}\n	概要: {}\n
 模型	模型	Model	模型	モデル
 模型 ID，或从服务获取列表	模型 ID，或从服务获取列表	Model ID, or fetch the list from the service	模型 ID，或從服務取得清單	モデル ID、またはサービスから一覧を取得
 模型 ID 不能包含换行或控制字符	模型 ID 不能包含换行或控制字符	Model ID cannot contain newlines or control characters	模型 ID 不能包含換行或控制字元	モデル ID には改行や制御文字を含めることはできません
@@ -1282,13 +1276,11 @@ Z 到 A	Z 到 A	Z to A	Z 到 A	Z から A
 此认证方式需要 API Key，尚未发送请求	此认证方式需要 API Key，尚未发送请求	This authentication method requires an API key; no request has been sent yet	此認證方式需要 API Key，尚未傳送請求	この認証方法には API キーが必要ですが、リクエストはまだ送信されていません
 此请求未完成 / Request failed	此请求未完成	Request failed	此請求未完成	このリクエストは完了していません
 每段语音最长秒数 (1–600) / Maximum speech segment length in seconds	每段语音最长秒数 (1–600)	Maximum speech segment length in seconds	每段語音最長秒數 (1–600)	音声セグメントごとの最大秒数 (1 ～ 600)
-没有 JSON	没有 JSON	No JSON	沒有 JSON	JSONなし
 没有匹配的笔记	没有匹配的笔记	No matching notes	沒有匹配的筆記	一致するノートがありません
 没有可保存的输入	没有可保存的输入	No input to save	沒有可儲存的輸入	保存する入力がありません
 视频没有字幕时，视频卡片会说明；本地视频可选择字幕文件，否则需更改文字来源	视频没有字幕时，视频卡片会说明；本地视频可选择字幕文件，否则需更改文字来源	When a video has no subtitles, its video card says so; a local video can use a subtitle file, otherwise change the transcript source	影片沒有字幕時，影片卡片會說明；本機影片可選擇字幕檔案，否則需更改文字來源	動画に字幕がない場合は動画カードに表示されます。ローカル動画は字幕ファイルを選択でき、それ以外は文字起こしのソースを変更してください
 没有对应的截图	没有对应的截图	There is no corresponding screenshot	沒有對應的截圖	対応するスクリーンショットはありません
 没有提取到截图	没有提取到截图	No screenshots were extracted	沒有提取到截圖	スクリーンショットは抽出されませんでした
-没有数组	没有数组	No array	沒有陣列	配列がありません
 没有检测到可用的 GPU 识别引擎。请选择 CPU 或其他本机识别方式。	没有检测到可用的 GPU 识别引擎。请选择 CPU 或其他本机识别方式。	No usable GPU transcription engine detected. Choose CPU or another local transcription method.	沒有偵測到可用的 GPU 辨識引擎。請選擇 CPU 或其他本機辨識方式。	利用可能な GPU 音声認識エンジンが検出されませんでした。CPU または他のローカル音声認識方式を選択してください。
 没有检测到可用的 Intel NPU 识别环境。请选择其他本机识别方式。	没有检测到可用的 Intel NPU 识别环境。请选择其他本机识别方式。	No usable Intel NPU transcription environment detected. Choose another local transcription method.	沒有偵測到可用的 Intel NPU 辨識環境。請選擇其他本機辨識方式。	利用可能な Intel NPU 音声認識環境が検出されませんでした。他のローカル音声認識方式を選択してください。
 没有获得可读文字；已保留可用截图 / No readable transcript; available screenshots were retained	没有获得可读文字；已保留可用截图	No readable transcript; available screenshots were retained	沒有獲得可讀文字；已保留可用截圖	読み取り可能なテキストが得られませんでした。使用可能なスクリーンショットは保持されています
@@ -1448,7 +1440,6 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 粘贴链接或拖入视频	粘贴链接或拖入视频	Paste a link or drag in a video	貼上連結或拖入影片	リンクを貼り付けるか動画をドラッグ
 系统凭据库当前不可用，此服务的凭据可能保存在其中。请确认系统凭据服务已启动，或重新保存 API Key	系统凭据库当前不可用，此服务的凭据可能保存在其中。请确认系统凭据服务已启动，或重新保存 API Key	The system credential store is unavailable, and this service's credential may be saved there. Make sure the credential service is running, or save the API key again.	系統憑據庫目前無法使用，此服務的憑據可能儲存在其中。請確認系統憑據服務已啟動，或重新儲存 API Key	システムの資格情報ストアを利用できません。このサービスの資格情報はそこに保存されている可能性があります。資格情報サービスが起動していることを確認するか、API キーを保存し直してください。
 系统凭据库中找不到此服务的凭据，请重新保存 API Key	系统凭据库中找不到此服务的凭据，请重新保存 API Key	Credentials for this service were not found in the system credential store. Save the API key again.	系統憑證庫中找不到此服務的憑證，請重新儲存 API Key	このサービスの認証情報がシステム認証情報ストアに見つかりませんでした。API キーを再度保存してください。
-系统提示与 response_format=json_object 同为 segments 对象契约	系统提示与 response_format=json_object 同为 segments 对象契约	The system prompt and response_format=json_object both use the segments object contract.	系統提示與 response_format=json_object 同為 segments 物件契約	システムプロンプトと response_format=json_object はどちらも segments オブジェクトの契約に従います。
 繁体中文	繁体中文	Traditional Chinese	繁體中文	繁体字中国語
 繁體中文	繁體中文	Traditional Chinese	繁體中文	繁体字中国語
 约 {} / about {}	约 {}	about {}	約 {}	約 {}
@@ -1518,7 +1509,6 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 视频时长无效 / Invalid duration	视频时长无效	Invalid duration	影片時長無效	動画の長さが無効です
 视频来源	视频来源	Video source	影片來源	動画ソース
 视频来源发生变化，请重新读取视频	视频来源发生变化，请重新读取视频	The video source has changed. Please read the video again.	影片來源發生變化，請重新讀取影片	動画ソースが変更されました。もう一度動画を読み込んでください。
-视频标题：{}\n	视频标题：{}\n	Video title: {}\n	影片標題：{}\n	動画のタイトル: {}\n
 视频链接	视频链接	Video link	影片連結	動画リンク
 视频链接或本地文件 / Video URL or local file	视频链接或本地文件	Video URL or local file	影片連結或本地檔案	動画リンクまたはローカルファイル
 视频需要登录后读取，请登录后重试预览	视频需要登录后读取，请登录后重试预览	The video requires login to read. Please log in and retry the preview.	影片需要登入後讀取，請登入後重試預覽	動画の読み込みにはログインが必要です。ログインしてからプレビューを再試行してください。
@@ -1614,7 +1604,6 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 读取视频字幕失败 / Could not read video subtitles	读取视频字幕失败	Could not read video subtitles	讀取影片字幕失敗	動画の字幕を読み取れませんでした
 读取课程	读取课程	Read course	讀取課程	コースを読み込む
 读取超时，请重试	读取超时，请重试	Read timed out. Please try again.	讀取逾時，請重試	読み取りタイムアウトです。もう一度お試しください。
-课件截图	课件截图	Courseware screenshots	課件截圖	講義資料のスクリーンショット
 账号已确认，但保存登录状态失败。请检查本地权限后重新扫码。	账号已确认，但保存登录状态失败。请检查本地权限后重新扫码。	The account has been confirmed, but saving the login status failed. Please check the local permissions and scan the QR code again.	帳號已確認，但儲存登入狀態失敗。請檢查本機權限後重新掃描 QR 碼。	アカウントは確認されましたが、ログイン状態の保存に失敗しました。ローカルの権限を確認し、QR コードを再度スキャンしてください。
 账号状态响应不完整，请稍后重试 / Account status response is incomplete; retry later	账号状态响应不完整，请稍后重试	Account status response is incomplete; retry later	帳號狀態回應不完整，請稍後重試	アカウントステータスの応答が不完全です。後でもう一度試してください。
 资源位置超出此笔记 / Asset escapes note directory	资源位置超出此笔记	Asset escapes note directory	資源位置超出此筆記	リソースの場所がこのノートの外にあります
@@ -1634,7 +1623,7 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 返回图片	返回图片	Return to picture	返回圖片	画像に戻る
 返回应用	返回应用	Return to application	返回應用程式	アプリケーションに戻る
 返回格式不符合要求	返回格式不符合要求	The response format does not meet the requirements	傳回格式不符合要求	返された形式が要件を満たしていません
-返回段落 ID 必须与内置输入一一对应，且每段包含有效文字	返回段落 ID 必须与内置输入一一对应，且每段包含有效文字	The returned paragraph ID must correspond one-to-one with the built-in input, and each paragraph must contain valid text.	傳回段落 ID 必須與內建輸入一一對應，且每段包含有效文字	返される段落 ID は組み込み入力と 1 対 1 に対応する必要があり、各段落には有効なテキストが含まれている必要があります。
+返回段落的行号或哈希前缀必须与内置输入一致，且包含有效文字	返回段落的行号或哈希前缀必须与内置输入一致，且包含有效文字	Returned line numbers and hash prefixes must match the built-in input and contain non-empty text	傳回段落的行號或雜湊前綴必須與內建輸入一致，且包含有效文字	返された行番号とハッシュ接頭辞は組み込み入力と一致し、空でないテキストを含む必要があります
 返回的视频信息超过读取上限，请复制具体单集的链接	返回的视频信息超过读取上限，请复制具体单集的链接	The returned video information exceeds the reading limit. Please copy the link to a specific episode.	傳回的影片資訊超過讀取上限，請複製具體單集的連結	返された動画情報は読み取り制限を超えています。特定のエピソードへのリンクをコピーしてください。
 还无法确定字幕对应哪个视频，请重新读取视频	还无法确定字幕对应哪个视频，请重新读取视频	Cannot yet determine which video the subtitles belong to. Please read the video again.	還無法確定字幕對應哪個影片，請重新讀取影片	字幕がどの動画に対応しているかまだ判断できません。もう一度動画を読み込んでください。
 还无法确定要处理哪个视频。请复制具体视频的链接。	还无法确定要处理哪个视频。请复制具体视频的链接。	Not sure yet which video to process. Please copy the link to the specific video.	還無法確定要處理哪個影片。請複製具體影片的連結。	どの動画を処理するかはまだわかりません。特定の動画へのリンクをコピーしてください。
@@ -1768,11 +1757,11 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 隐藏完成后的 AI 校对提示 / Hide the optional AI proofreading tip	隐藏完成后的 AI 校对提示	Hide the optional AI proofreading tip	隱藏完成後的 AI 校對提示	完了後の AI 校正のヒントを非表示にする
 隐藏密钥	隐藏密钥	Hide key	隱藏金鑰	キーを隠す
 需要 Apple 芯片的 Mac	需要 Apple 芯片的 Mac	Requires a Mac with Apple silicon	需要 Apple 晶片的 Mac	Apple シリコン搭載の Mac が必要です
-需要 segments 列表，每项有 id 与 text	需要 segments 列表，每项有 id 与 text	A segments list is required; each item needs an id and text	需要 segments 列表，每項有 id 與 text	segments リストが必要です。各項目に id と text が必要です
+需要符合行号与哈希前缀格式的校对结果	需要符合行号与哈希前缀格式的校对结果	Expected proofread output with line number and hash prefixes	需要符合行號與雜湊前綴格式的校對結果	行番号とハッシュ接頭辞の形式に一致する校正結果が必要です
 需要填写服务地址和模型名。在终端运行 course2md llm setup，或传入 --base-url 和 --model / A base URL and model are required. Run course2md llm setup in a terminal, or pass --base-url and --model.	需要填写服务地址和模型名。在终端运行 course2md llm setup，或传入 --base-url 和 --model	A base URL and model are required. Run course2md llm setup in a terminal, or pass --base-url and --model.	需要填寫服務網址和模型名稱。在終端機執行 course2md llm setup，或傳入 --base-url 和 --model	サービスURLとモデル名を入力する必要があります。ターミナルで course2md llm setup を実行するか、--base-url と --model を指定してください
 需要处理	需要处理	Needs attention	需要處理	対応が必要
 需要安装识别组件	需要安装识别组件	Recognition components need to be installed	需要安裝辨識元件	認識コンポーネントのインストールが必要です
-需要摘要 JSON 对象	需要摘要 JSON 对象	Requires summary JSON object	需要摘要 JSON 物件	要約の JSON オブジェクトが必要です
+需要包含 TLDR、KEY_POINTS 与 OUTLINE 的摘要	需要包含 TLDR、KEY_POINTS 与 OUTLINE 的摘要	Summary must include TLDR, KEY_POINTS, and OUTLINE sections	需要包含 TLDR、KEY_POINTS 與 OUTLINE 的摘要	TLDR、KEY_POINTS、OUTLINE セクションを含む要約が必要です
 需要有效的 tldr、key_points 和带时间的 outline	需要有效的 tldr、key_points 和带时间的 outline	Requires valid tldr, key_points and a timed outline	需要有效的 tldr、key_points 和帶時間的 outline	有効な tldr、key_points、および時間付きの outline が必要です
 需要重新安装应用	需要重新安装应用	The app needs to be reinstalled	需要重新安裝應用程式	アプリの再インストールが必要です
 静态进度条模板	静态进度条模板	Static progress bar template	靜態進度條模板	静的なプログレスバーテンプレート
@@ -1811,7 +1800,6 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 （推荐，下载约 2.3GB / Recommended, ~2.3GB）	（推荐，下载约 2.3GB）	(recommended, ~2.3GB download)	（推薦，下載約 2.3GB）	（推奨、ダウンロード約 2.3GB）
 （输入隐藏；回车保留已保存的密钥） / API key (hidden; Enter keeps the saved key)	（输入隐藏；回车保留已保存的密钥）	API key (hidden; Enter keeps the saved key)	（輸入隱藏；按 Enter 保留已儲存的金鑰）	（入力は非表示。Enter で保存済みのキーを保持）
 （输入隐藏；无密钥的本地服务可留空） / API key (hidden; leave blank for a local service without authentication)	（输入隐藏；无密钥的本地服务可留空）	API key (hidden; leave blank for a local service without authentication)	（輸入隱藏；無金鑰的本地服務可留空）	(入力は非表示になります。キーのないローカル サービスは空白のままにすることができます)
-（输出 json）	（输出 json）	(output json)	（輸出 json）	（json を出力）
 ，或 Hugging Face 仓库名（如 org/model）	，或 Hugging Face 仓库名（如 org/model）	, or Hugging Face repository name (such as org/model)	，或 Hugging Face 儲存庫名（如 org/model）	、または Hugging Face リポジトリ名（org/model など）
 ；	；	; 	；	;
 上传音频，返回转写文字	上传音频，返回转写文字	Uploads audio and returns a transcript	上傳音訊，傳回轉寫文字	音声をアップロードし、文字起こしを返します
@@ -1891,11 +1879,18 @@ ChatGPT 账号	ChatGPT 账号	ChatGPT account	ChatGPT 帳號	ChatGPT アカウ�
 无效的目标语言 / Invalid target language	无效的目标语言	Invalid target language	無效的目標語言	無効な翻訳先言語
 翻译 {}–{} 的文字 / Translate transcript {}–{}	翻译 {}–{} 的文字	Translate transcript {}–{}	翻譯 {}–{} 的文字	{}–{} のテキストを翻訳
 服务返回的翻译结构无效 / Invalid translation structure	服务返回的翻译结构无效	Invalid translation structure	服務傳回的翻譯結構無效	サービスから返された翻訳の構造が無効です
-翻译结果与原文段落不对应 / Translated segments do not match the input	翻译结果与原文段落不对应	Translated segments do not match the input	翻譯結果與原文段落不對應	翻訳結果が元の段落と一致しません
 翻译未完成：{}	翻译未完成：{}	Translation incomplete: {}	翻譯未完成：{}	翻訳が完了していません: {}
 翻译未全部完成（{}/{} 失败）	翻译未全部完成（{}/{} 失败）	Translation incomplete ({}/{} failed)	翻譯未全部完成（{}/{} 失敗）	翻訳が完了していません（{}/{} 件失敗）
 AI 翻译	AI 翻译	AI translation	AI 翻譯	AI 翻訳
 双语翻译	双语翻译	Bilingual translation	雙語翻譯	バイリンガル翻訳
+思考强度	思考强度	Reasoning effort	思考強度	推論強度
+服务端默认	服务端默认	Provider default	服務端預設	サーバー既定
+关闭思考	关闭思考	None	關閉思考	なし
+极低	极低	Minimal	極低	最小
+低	低	Low	低	低
+中	中	Medium	中	中
+高	高	High	高	高
+若服务商不支持所选档位，请求时会自动退回服务端默认	若服务商不支持所选档位，请求时会自动退回服务端默认	Falls back to the provider default if the selected level is unsupported	若服務商不支援所選檔位，請求時會自動退回服務端預設	選択したレベルが未対応の場合、サーバー既定に自動で戻ります
 不翻译	不翻译	Off	不翻譯	翻訳しない
 每段文字下方附上译文；已是该语言的视频不翻译	每段文字下方附上译文；已是该语言的视频不翻译	Each paragraph is followed by its translation; videos already in this language are not translated	每段文字下方附上譯文；已是該語言的影片不翻譯	各段落の下に訳文を添えます。すでにこの言語の動画は翻訳しません
 全部暂停	全部暂停	Pause all	全部暫停	すべて一時停止
@@ -1983,6 +1978,7 @@ AI 用途	AI 用途	What AI is used for	AI 用途	AI の用途
   截图辅助校对 / Slide-assisted polish: {}	  截图辅助校对：{}	  Slide-assisted polish: {}	  截圖輔助校對：{}	  スライドを使った校正：{}
   自动摘要 / Automatic summary: {}	  自动摘要：{}	  Automatic summary: {}	  自動摘要：{}	  自動要約：{}
   并发请求 / Concurrent requests: {}	  并发请求：{}	  Concurrent requests: {}	  並行請求：{}	  同時リクエスト数：{}
+  思考强度 / Reasoning effort: {}	  思考强度：{}	  Reasoning effort: {}	  思考強度：{}	  推論強度：{}
   使用提示 / Usage hint: {}	  使用提示：{}	  Usage hint: {}	  使用提示：{}	  使い方のヒント：{}
 gpu/cpu 模型目录 / gpu/cpu model directory: {}	gpu/cpu 模型目录：{}	gpu/cpu model directory: {}	gpu/cpu 模型目錄：{}	gpu/cpu モデルのディレクトリ：{}
 下载或修复 / Download or repair: course2md models download --dir "{}"	下载或修复：course2md models download --dir "{}"	Download or repair: course2md models download --dir "{}"	下載或修復：course2md models download --dir "{}"	ダウンロードまたは修復：course2md models download --dir "{}"

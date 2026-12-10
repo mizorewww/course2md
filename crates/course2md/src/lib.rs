@@ -1,6 +1,6 @@
 //! The `course2md` command line, and the one path the desktop reaches the engine through.
 
-pub use c2m_ai::{llm, login, provider, summarize};
+pub use c2m_ai::{brief, hashline, llm, login, planner, provider, summarize};
 pub use c2m_artifact::{artifact, math, portable, render, summary_doc};
 #[cfg(apple_native)]
 pub use c2m_asr::apple;

@@ -130,7 +130,7 @@ def serve(root, port):
             text = json.dumps(body, ensure_ascii=False)
             mode = policy.get("mode", "valid")
             is_speech = markers["speech"] in text or markers["speech_path"] in self.path
-            is_summary = markers["summary"] in text or probes["summary"] in text
+            is_summary = markers["brief"] in text or probes["summary"] in text
             with lock, (root / "service-requests.jsonl").open("a") as log:
                 purpose = "speech" if is_speech else "summary" if is_summary else "proofread"
                 log.write(json.dumps({"time": time.time(), "path": self.path, "mode": mode, "model": body.get("model"), "purpose": purpose, "bytes": len(raw), "has_audio": is_speech, "has_images": "image_url" in text, "has_authorization": bool(self.headers.get("Authorization")), "has_test_rule": markers["custom_rule"] in text}, ensure_ascii=False) + "\n")
@@ -155,25 +155,23 @@ def serve(root, port):
                 if mode == "summary-error":
                     self.answer(400, {"error": {"message": "Synthetic summary failure"}})
                     return
-                sample = responses["service_test"]["summary"] if probes["summary"] in text else responses["summary"]
-                content = json.dumps(sample, ensure_ascii=False)
+                content = responses["service_test"]["summary"] if probes["summary"] in text else responses["summary_markdown"]
             elif probes["proofread"] in text:
-                content = json.dumps(responses["service_test"]["proofread"])
+                content = responses["service_test"]["proofread"]
             elif probes["vision"] in text:
-                content = json.dumps(responses["service_test"]["vision"])
+                content = responses["service_test"]["vision"]
             else:
-                segments = []
+                lines = []
                 for message in body.get("messages", []):
+                    if message.get("role") != "user":
+                        continue
                     values = message.get("content", "")
                     values = [values] if isinstance(values, str) else [v.get("text", "") for v in values if isinstance(v, dict)]
                     for value in values:
-                        try:
-                            parsed = json.loads(value)
-                            segments = parsed.get("segments", []) if isinstance(parsed, dict) else parsed
-                        except (ValueError, TypeError):
-                            found = re.findall(r'\{"id"\s*:\s*(\d+),\s*"text"\s*:\s*("(?:[^"\\]|\\.)*")\}', value)
-                            segments.extend({"id": int(i), "text": json.loads(t)} for i, t in found)
-                content = json.dumps({"segments": segments}, ensure_ascii=False)
+                        for line in value.splitlines():
+                            if re.match(r"^\d+#[0-9a-fA-F]{2}\|", line):
+                                lines.append(line)
+                content = "\n".join(lines) if lines else "NO_CHANGES"
             self.answer(200, {"choices": [{"message": {"content": content}}]})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
