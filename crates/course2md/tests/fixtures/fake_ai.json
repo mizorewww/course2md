@@ -4,7 +4,9 @@
     "speech": "input_audio",
     "speech_path": "audio/transcriptions",
     "summary": "tldr",
+    "brief": "## TLDR",
     "proofread": "segments",
+    "hashline_proofread": "NO_CHANGES",
     "custom_rule": "UX-RULE-42",
     "service_test": {
       "summary": "photosynthesis",
@@ -19,6 +21,7 @@
       "key_points": ["课程说明风险和收益的关系，并介绍分散投资。"],
       "outline": [{"t": 0, "title": "课程要点", "detail": "课程说明风险和收益的关系，并介绍分散投资。"}]
     },
+    "summary_markdown": "## TLDR\n课程说明风险和收益的关系，并介绍分散投资。\n\n## KEY_POINTS\n- 课程说明风险和收益的关系，并介绍分散投资。\n\n## OUTLINE\n- [00:00] 课程要点 | 课程说明风险和收益的关系，并介绍分散投资。\n\n## GLOSSARY\n- 分散投资: 通过组合配置降低单一资产波动风险\n\n## VISUAL_SECTIONS\n1",
     "proofread": {
       "segments": [{"id": 0, "text": "第一段已经校对。"}, {"id": 1, "text": "第二段已经校对。"}]
     },
