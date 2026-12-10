@@ -982,7 +982,7 @@ checksum = "cd17eb909a8c6a894926bfcc3400a4bb0e732f5a57d37b1f14e8b29e329bace8"
 
 [[package]]
 name = "c2m-ai"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-artifact"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-asr"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1063,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-config"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-core",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-core"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-i18n",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-dispatch"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-core",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-engine"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-ai",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-i18n"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "sys-locale",
  "whatlang",
@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-process"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1168,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-protocol"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-core",
@@ -1183,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-source"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "c2m-test-http"
-version = "3.0.2"
+version = "3.0.3"
 
 [[package]]
 name = "calloop"
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "course2md"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-ai",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "course2md-desktop"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-accounts"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-ai",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-prefs"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-reader-core"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-artifact",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-store"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-artifact",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-tasks"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-artifact",
@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-ui"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "anyhow",
  "c2m-artifact",
