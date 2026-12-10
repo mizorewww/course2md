@@ -2182,3 +2182,4 @@ POST {base_url}/chat/completions（千问语音识别 qwen3-asr-flash，如阿�
 补做翻译需要选择翻译语言 / Choose a translation language to redo the translation	补做翻译需要选择翻译语言	Choose a translation language to redo the translation	補做翻譯需要選擇翻譯語言	翻訳をやり直すには翻訳先の言語を選択してください
 截图已停止 / Slide extraction stopped	截图已停止	Slide extraction stopped	截圖已停止	スライドの抽出を停止しました
 翻译文字 / Translating transcript	翻译文字	Translating transcript	翻譯文字	文字起こしを翻訳中
+下载地址没有提供文件校验值 / The download host did not publish the file's checksum	下载地址没有提供文件校验值	The download host did not publish the file's checksum	下載網址沒有提供檔案校驗值	ダウンロード元がファイルのチェックサムを公開していません
