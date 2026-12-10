@@ -22,12 +22,11 @@ fn request_brief(
     description: &str,
     max_sections: Option<usize>,
 ) -> Result<(String, bool)> {
-    let body = crate::provider::chat_body(s, system, user, llm::CHAT_MAX_TOKENS);
+    let body = crate::provider::chat_body(s, system, user);
     chat.send(
         &body,
         description,
-        chat.initial_delivery(None),
-        false,
+        chat.initial_delivery(),
         &|content, _| {
             anyhow::ensure!(
                 brief::parse_brief(content, max_sections).is_some(),

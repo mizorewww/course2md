@@ -60,21 +60,6 @@ impl ProofreadingRule {
 /// The connection test's question; see [`PROOFREADING_RULE`].
 const TEST_QUESTION: &str = "只回复两个字符：ok";
 
-/// The output budget for proofreading or translating `items`: twice their length
-/// (a token per CJK character at worst, with room for rewording), the JSON around
-/// each item, and a margin; never less than [`MIN_BATCH_TOKENS`] so a model that
-/// thinks first still has room, never more than [`CHAT_MAX_TOKENS`]. A model that
-/// runs on (thinking or repeating itself) stops here instead of at the global cap.
-fn batch_max_tokens(items: &[&str]) -> u32 {
-    let chars: usize = items.iter().map(|item| item.chars().count()).sum();
-    let budget = 2 * chars + 32 * items.len() + 1024;
-    u32::try_from(budget)
-        .unwrap_or(u32::MAX)
-        .clamp(MIN_BATCH_TOKENS, CHAT_MAX_TOKENS)
-}
-
-const MIN_BATCH_TOKENS: u32 = 4096;
-
 /// 请求用途：请求账本分类与 token 用量归属。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
@@ -255,8 +240,6 @@ const STREAM_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Upper bound on a streamed (SSE) response body read in one connection test.
 const SSE_BODY_LIMIT: u64 = 4 * 1024 * 1024;
-/// 单次请求输出 token 上限（校对与摘要共用）。
-pub(crate) const CHAT_MAX_TOKENS: u32 = 16384;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct PolishReport {
@@ -414,11 +397,10 @@ where
     A: Fn(&mut [&mut TranscriptEvent], &[(usize, String)]) + Sync,
 {
     /// Sends `events` as one request and applies the answer. An answer cut off at
-    /// its output limit, or one that left some paragraphs out, keeps the items it
-    /// finished, and only the rest is asked again as one smaller request. One cut
-    /// off with nothing finished (the model thought or repeated itself through the
-    /// budget) is asked once more with the full budget, then split in two, at most
-    /// [`MAX_SPLITS`] times: the same request would only stop at the same place.
+    /// the provider's output limit, or one that left some paragraphs out, keeps the
+    /// items it finished, and only the rest is asked again as one smaller request.
+    /// One cut off with nothing finished is split in two, at most [`MAX_SPLITS`]
+    /// times: the same request would only stop at the same place.
     /// A batch the service refused for its content, or kept answering unusably
     /// after every retry, is asked for in parts ([`Self::isolate`]), unless it is
     /// itself such a `part`, which is sent once and left to its caller. Returns
@@ -429,7 +411,6 @@ where
         slide_labels: &[(usize, usize)],
         events: &mut [&mut TranscriptEvent],
         splits: u32,
-        full_budget: bool,
         part: bool,
     ) -> (usize, Option<Unfinished>, bool) {
         let (Some(first), Some(last)) = (events.first(), events.last()) else {
@@ -461,11 +442,8 @@ where
             )
         };
         let items: Vec<&str> = events.iter().map(|e| e.text.as_str()).collect();
-        let budget = (!full_budget).then(|| batch_max_tokens(&items));
-        let answer = (self.body_for)(&items, slide_labels, images).and_then(|body| {
-            self.chat
-                .segments(&body, &description, &items, budget, part)
-        });
+        let answer = (self.body_for)(&items, slide_labels, images)
+            .and_then(|body| self.chat.segments(&body, &description, &items, part));
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) if !part => {
@@ -511,18 +489,10 @@ where
         }
         if done > 0 {
             let rest_labels = remap_slide_labels(slide_labels, &rest_indices);
-            let (more, error, more_sent) =
-                self.send(images, &rest_labels, &mut rest, splits, false, part);
+            let (more, error, more_sent) = self.send(images, &rest_labels, &mut rest, splits, part);
             return (done + more, error, sent || more_sent);
         }
-        // Codex takes no output limit from here: its full budget is the same request.
-        let budgeted = self.chat.settings.provider != LlmProvider::Codex;
-        match after_empty_answer(rest.len(), splits, full_budget, budgeted) {
-            EmptyAnswer::FullBudget => {
-                let (more, error, more_sent) =
-                    self.send(images, slide_labels, &mut rest, splits, true, part);
-                (more, error, sent || more_sent)
-            }
+        match after_empty_answer(rest.len(), splits) {
             EmptyAnswer::GiveUp => (
                 0,
                 Some(unfinished(anyhow::Error::new(crate::dispatch::Repeats(
@@ -537,11 +507,10 @@ where
                 let left_labels = remap_slide_labels(slide_labels, &left_indices);
                 let right_labels = remap_slide_labels(slide_labels, &right_indices);
                 let (left, right) = rest.split_at_mut(middle);
-                // The full budget did not do for the whole; the halves start with it.
                 let (left_done, left_error, left_sent) =
-                    self.send(images, &left_labels, left, splits + 1, budgeted, part);
+                    self.send(images, &left_labels, left, splits + 1, part);
                 let (right_done, right_error, right_sent) =
-                    self.send(images, &right_labels, right, splits + 1, budgeted, part);
+                    self.send(images, &right_labels, right, splits + 1, part);
                 (
                     left_done + right_done,
                     left_error.or(right_error),
@@ -586,9 +555,9 @@ where
         let right_labels = remap_slide_labels(slide_labels, &right_indices);
         let (left, right) = events.split_at_mut(middle);
         let (left_done, left_failed, left_sent) =
-            self.send(images, &left_labels, left, splits + 1, false, true);
+            self.send(images, &left_labels, left, splits + 1, true);
         let (right_done, right_failed, right_sent) =
-            self.send(images, &right_labels, right, splits + 1, false, true);
+            self.send(images, &right_labels, right, splits + 1, true);
         let mut sent = left_sent || right_sent;
         let whole_refused = left_done + right_done == 0
             && [&left_failed, &right_failed].iter().all(|failed| {
@@ -658,20 +627,15 @@ const MAX_ISOLATING_SPLITS: u32 = 5;
 /// What follows an answer cut off with nothing finished.
 #[derive(Debug, PartialEq, Eq)]
 enum EmptyAnswer {
-    /// The same items with the full output budget.
-    FullBudget,
     /// The items in two halves.
     Halve,
     /// Nothing: the items stay unfinished.
     GiveUp,
 }
 
-/// For `items` events halved `splits` times so far, asked with the full budget
-/// or not, on a service that takes an output budget (`budgeted`) or not.
-fn after_empty_answer(items: usize, splits: u32, full_budget: bool, budgeted: bool) -> EmptyAnswer {
-    if !full_budget && budgeted {
-        EmptyAnswer::FullBudget
-    } else if items > 1 && splits < MAX_SPLITS {
+/// For `items` events halved `splits` times so far.
+fn after_empty_answer(items: usize, splits: u32) -> EmptyAnswer {
+    if items > 1 && splits < MAX_SPLITS {
         EmptyAnswer::Halve
     } else {
         EmptyAnswer::GiveUp
@@ -679,7 +643,7 @@ fn after_empty_answer(items: usize, splits: u32, full_budget: bool, budgeted: bo
 }
 
 /// How many times a batch that finished nothing is halved: at most 4 parts, so a
-/// batch no answer fits costs at most 1 + 1 + 2 + 4 = 8 requests.
+/// batch no answer fits costs at most 1 + 2 + 4 = 7 requests.
 const MAX_SPLITS: u32 = 2;
 
 /// One AI step over transcript batches, on the shared worker pool. A batch counts
@@ -747,31 +711,18 @@ fn run_batches<'a>(
     };
     let process_chunk = |mut chunk: Chunk<'a>| -> Result<BatchResult<'a>> {
         let images = encode_slide_images(&chunk.images, &batches.warned);
-        let (mut done, mut unfinished, mut sent) = batches.send(
-            &images,
-            &chunk.slide_labels,
-            &mut chunk.events,
-            0,
-            false,
-            false,
-        );
+        let (mut done, mut unfinished, mut sent) =
+            batches.send(&images, &chunk.slide_labels, &mut chunk.events, 0, false);
         // If an earlier run saved `repeats` receipts without any completed
-        // full-budget/split escalation, the first pass probed the saved tree
-        // (`!sent`); ask cleanly now.
+        // split escalation, the first pass probed the saved tree (`!sent`); ask cleanly now.
         if done == 0
             && !sent
             && unfinished
                 .as_ref()
                 .is_some_and(|u| u.error.is::<crate::dispatch::Repeats>())
         {
-            (done, unfinished, sent) = batches.send(
-                &images,
-                &chunk.slide_labels,
-                &mut chunk.events,
-                0,
-                false,
-                false,
-            );
+            (done, unfinished, sent) =
+                batches.send(&images, &chunk.slide_labels, &mut chunk.events, 0, false);
         }
         if sent {
             pb.advance(1);
@@ -833,7 +784,6 @@ fn run_batches<'a>(
                 &retry.slide_labels,
                 &mut retry.events,
                 0,
-                false,
                 true,
             );
             Ok((index, done, unfinished.as_ref().map(record)))
@@ -1058,7 +1008,6 @@ fn translation_body(
         s,
         &system,
         serde_json::Value::String(crate::hashline::format_lines(items, &[])),
-        CHAT_MAX_TOKENS,
     ))
 }
 
@@ -1182,7 +1131,6 @@ fn build_chat_body(
         s,
         &system,
         serde_json::Value::Array(content),
-        CHAT_MAX_TOKENS,
     ))
 }
 
@@ -1357,7 +1305,6 @@ fn identity_for(
     body: &serde_json::Value,
     delivery: crate::provider::Delivery,
     reasoning_kept: bool,
-    full_budget: bool,
 ) -> serde_json::Value {
     let mut variant = serde_json::Map::new();
     if reasoning_kept {
@@ -1365,9 +1312,6 @@ fn identity_for(
     }
     if delivery.stream != crate::provider::Stream::WithUsage {
         variant.insert("stream".into(), delivery.stream.as_str().into());
-    }
-    if full_budget {
-        variant.insert("budget".into(), "full".into());
     }
     if variant.is_empty() {
         return body.clone();
@@ -1408,9 +1352,8 @@ impl<'a> Chat<'a> {
         }
     }
 
-    pub(crate) fn initial_delivery(&self, max_tokens: Option<u32>) -> crate::provider::Delivery {
-        self.capabilities
-            .initial_delivery(self.settings, max_tokens)
+    pub(crate) fn initial_delivery(&self) -> crate::provider::Delivery {
+        self.capabilities.initial_delivery(self.settings)
     }
 
     /// 发 chat/completions 请求并返回 message.content。`validate` 校验正文结构，在请求
@@ -1422,23 +1365,14 @@ impl<'a> Chat<'a> {
     /// the request once more without that part; the downgraded capability is
     /// remembered for the rest of the session. Any other rejection is final: an
     /// arbitrary 400 never changes the payload.
-    /// `full_budget` marks the larger ask after an answer ran out of room.
     pub(crate) fn send(
         &self,
         body: &serde_json::Value,
         description: &str,
         delivery: crate::provider::Delivery,
-        full_budget: bool,
         validate: &dyn Fn(&str, bool) -> Result<()>,
     ) -> Result<Answer> {
-        self.send_with(
-            &self.policy,
-            body,
-            description,
-            delivery,
-            full_budget,
-            validate,
-        )
+        self.send_with(&self.policy, body, description, delivery, validate)
     }
 
     /// [`Self::send`], retried by `policy`.
@@ -1448,7 +1382,6 @@ impl<'a> Chat<'a> {
         body: &serde_json::Value,
         description: &str,
         delivery: crate::provider::Delivery,
-        full_budget: bool,
         validate: &dyn Fn(&str, bool) -> Result<()>,
     ) -> Result<Answer> {
         let s = self.settings;
@@ -1456,7 +1389,7 @@ impl<'a> Chat<'a> {
         let mut reasoning_kept = false;
         let mut any_sent = false;
         let reply = loop {
-            let identity = identity_for(body, delivery, reasoning_kept, full_budget);
+            let identity = identity_for(body, delivery, reasoning_kept);
             let sent = crate::provider::sent_body(s, body, delivery);
             let error = match crate::pool::retry_with(self.control, policy, || {
                 self.once(&identity, &sent, description, validate)
@@ -1596,18 +1529,16 @@ impl<'a> Chat<'a> {
         )
     }
 
-    /// A batch's reply parsed with Hashline anchoring, asking for at most `max_tokens`
-    /// (None: the full budget). Proofreading returns sparse edits (or `NO_CHANGES`);
-    /// translation expects one line per input item. A reply cut off at its output limit
-    /// with usable lines keeps them and returns the remaining indices in `unfinished`;
-    /// one cut off with zero usable lines is recorded as `Repeats` and returned as
-    /// `empty_truncated` for full-budget / halving escalation.
+    /// A batch's reply parsed with Hashline anchoring. Proofreading returns sparse
+    /// edits (or `NO_CHANGES`); translation expects one line per input item. A reply
+    /// cut off at the provider's output limit with usable lines keeps them and returns
+    /// the remaining indices in `unfinished`; one cut off with zero usable lines is
+    /// recorded as `Repeats` and returned as `empty_truncated` for halving escalation.
     fn segments(
         &self,
         body: &serde_json::Value,
         description: &str,
         items: &[&str],
-        max_tokens: Option<u32>,
         single_attempt: bool,
     ) -> Result<Segments> {
         let expected = items.len();
@@ -1672,13 +1603,12 @@ impl<'a> Chat<'a> {
                 }
             }
         };
-        let delivery = self.initial_delivery(max_tokens);
+        let delivery = self.initial_delivery();
         let answer = self.send_with(
             &policy,
             body,
             description,
             delivery,
-            max_tokens.is_none(),
             &|content, truncated| parse_reply(content, truncated).map(drop),
         );
         let answer = match answer {
@@ -2338,16 +2268,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_output_budget_follows_the_batch() {
-        assert_eq!(batch_max_tokens(&["短"]), MIN_BATCH_TOKENS);
-        let full = "字".repeat(crate::planner::TARGET_BATCH_CHARS);
-        let budget = batch_max_tokens(&[full.as_str()]);
-        assert!(budget > 2 * crate::planner::TARGET_BATCH_CHARS as u32 && budget < CHAT_MAX_TOKENS);
-        let huge = "字".repeat(20_000);
-        assert_eq!(batch_max_tokens(&[huge.as_str()]), CHAT_MAX_TOKENS);
-    }
-
     /// A loopback service: `answer(n, items)` replies to the n-th request (from 0),
     /// given the batch it carries. Returns the base URL and every request body.
     fn scripted_service(
@@ -2559,9 +2479,9 @@ mod tests {
             .unwrap();
         assert!(second.contains("三") && second.contains("四"));
         assert!(!second.contains("一"), "a finished item is not asked again");
-        // Streamed, with an output budget sized to the batch.
+        // Streamed, without imposing an artificial client-side max_tokens cap.
         assert_eq!(bodies[0]["stream"], true);
-        assert_eq!(bodies[0]["max_tokens"], MIN_BATCH_TOKENS);
+        assert!(bodies[0].get("max_tokens").is_none());
     }
 
     #[test]
@@ -2583,8 +2503,7 @@ mod tests {
         .unwrap();
         assert_eq!(report.succeeded, 3);
         assert_eq!(texts(&sections), ["一!", "二!", "三!"]);
-        // [一二三] → the full budget → [一] + [二三] → [二] + [三], the halves
-        // with the full budget the whole could not do without.
+        // [一二三] → [一] + [二三] → [二] + [三].
         let sizes: Vec<usize> = bodies
             .lock()
             .unwrap()
@@ -2594,7 +2513,7 @@ mod tests {
                 parse_hashline_request_items(text).len()
             })
             .collect();
-        assert_eq!(sizes, [3, 3, 1, 2, 1, 1]);
+        assert_eq!(sizes, [3, 1, 2, 1, 1]);
 
         // A single paragraph that cannot fit fails alone, with its text kept.
         let (url, _) = scripted_service(|_, _| streamed("", "length"));
@@ -2608,53 +2527,6 @@ mod tests {
         .unwrap();
         assert_eq!(report.failed, 1);
         assert_eq!(texts(&sections), ["一"]);
-    }
-
-    #[test]
-    fn an_answer_with_room_only_for_thinking_gets_the_full_budget_and_is_not_kept() {
-        // Spends any budget short of the full one on thinking.
-        let full = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = full.clone();
-        let (url, _) = scripted_service_with_body(move |body, items| {
-            seen.lock().unwrap().push(body["max_tokens"].clone());
-            if body["max_tokens"] == CHAT_MAX_TOKENS {
-                streamed(&proofread(items), "stop")
-            } else {
-                streamed("", "length")
-            }
-        });
-        let work = tempfile::tempdir().unwrap();
-        let control = crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
-        let mut sections = one_section(&["一", "二", "三"]);
-        let report = polish_sections_report(
-            &mut sections,
-            Path::new(""),
-            &polish_settings(url, 1),
-            &control,
-        )
-        .unwrap();
-        assert_eq!(report.succeeded, 3);
-        assert_eq!(
-            *full.lock().unwrap(),
-            [
-                serde_json::json!(MIN_BATCH_TOKENS),
-                serde_json::json!(CHAT_MAX_TOKENS)
-            ]
-        );
-        // The empty answer is a failure on record, never an answer to read back.
-        let states: Vec<_> = crate::dispatch::receipts(work.path())
-            .unwrap()
-            .into_iter()
-            .map(|receipt| receipt.state)
-            .collect();
-        assert!(
-            states.contains(&crate::dispatch::State::Failed),
-            "{states:?}"
-        );
-        assert!(
-            states.contains(&crate::dispatch::State::Completed),
-            "{states:?}"
-        );
     }
 
     #[test]
@@ -2681,65 +2553,25 @@ mod tests {
                 .succeeded
         };
         assert_eq!(run_with(&control), 0);
-        // The batch, its full budget, then two rounds of halves.
-        assert_eq!(bodies.lock().unwrap().len(), 8);
+        // The batch, then two rounds of halves (1 + 2 + 4).
+        assert_eq!(bodies.lock().unwrap().len(), 7);
         healthy.store(true, std::sync::atomic::Ordering::SeqCst);
         // Within the same run (`control`), `repeats` short-circuits without sending again.
         assert_eq!(run_with(&control), 0);
-        assert_eq!(bodies.lock().unwrap().len(), 8);
+        assert_eq!(bodies.lock().unwrap().len(), 7);
         // A new run (user-initiated retry) opens a fresh TaskControl and sends the batch cleanly.
         let retry_control =
             crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
         assert_eq!(run_with(&retry_control), 4);
-        assert_eq!(bodies.lock().unwrap().len(), 9);
+        assert_eq!(bodies.lock().unwrap().len(), 8);
     }
 
     #[test]
-    fn a_later_run_goes_straight_to_the_full_budget_answer() {
-        for auto_retry in [true, false] {
-            let (url, bodies) = scripted_service_with_body(|body, items| {
-                if body["max_tokens"] == CHAT_MAX_TOKENS {
-                    streamed(&proofread(items), "stop")
-                } else {
-                    streamed("", "length")
-                }
-            });
-            let settings = LlmSettings {
-                auto_retry,
-                ..polish_settings(url, 3)
-            };
-            let work = tempfile::tempdir().unwrap();
-            let run = || {
-                let control =
-                    crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
-                let mut sections = one_section(&["一", "二", "三"]);
-                let report =
-                    polish_sections_report(&mut sections, Path::new(""), &settings, &control)
-                        .unwrap();
-                (report.succeeded, texts(&sections))
-            };
-            assert_eq!(run().0, 3, "auto_retry={auto_retry}");
-            assert_eq!(bodies.lock().unwrap().len(), 2, "auto_retry={auto_retry}");
-            // Resumed or retried: both answers are on record, nothing is sent.
-            let (succeeded, texts) = run();
-            assert_eq!(succeeded, 3, "auto_retry={auto_retry}");
-            assert_eq!(texts, ["一!", "二!", "三!"]);
-            assert_eq!(bodies.lock().unwrap().len(), 2, "auto_retry={auto_retry}");
-        }
-    }
-
-    #[test]
-    fn a_batch_that_finished_nothing_asks_for_more_room_then_halves() {
+    fn a_batch_that_finished_nothing_halves_up_to_limit() {
         use EmptyAnswer::*;
-        // A budget the service takes: once with the full budget, then halves.
-        assert_eq!(after_empty_answer(20, 0, false, true), FullBudget);
-        assert_eq!(after_empty_answer(20, 0, true, true), Halve);
-        assert_eq!(after_empty_answer(20, MAX_SPLITS, true, true), GiveUp);
-        assert_eq!(after_empty_answer(1, 0, true, true), GiveUp);
-        // Codex takes no output limit: a "full budget" ask would be the same
-        // request again, so it halves at once.
-        assert_eq!(after_empty_answer(20, 0, false, false), Halve);
-        assert_eq!(after_empty_answer(1, 0, false, false), GiveUp);
+        assert_eq!(after_empty_answer(20, 0), Halve);
+        assert_eq!(after_empty_answer(20, MAX_SPLITS), GiveUp);
+        assert_eq!(after_empty_answer(1, 0), GiveUp);
     }
 
     #[test]
@@ -2756,8 +2588,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.failed, 20);
-        // The batch, its full-budget ask, then two rounds of halves.
-        assert_eq!(bodies.lock().unwrap().len(), 1 + 1 + 2 + 4);
+        // The batch, then two rounds of halves.
+        assert_eq!(bodies.lock().unwrap().len(), 1 + 2 + 4);
     }
 
     #[test]
@@ -3290,13 +3122,9 @@ mod tests {
         let settings = polish_settings(url, 1);
         let chat = Chat::new(&settings, Purpose::Proofreading, &control);
         let body = build_chat_body(&settings, "", &["原文"], &[], &[]).unwrap();
-        let first = chat
-            .segments(&body, "seg", &["原文"], Some(256), false)
-            .unwrap();
+        let first = chat.segments(&body, "seg", &["原文"], false).unwrap();
         assert!(first.sent);
-        let second = chat
-            .segments(&body, "seg", &["原文"], Some(256), false)
-            .unwrap();
+        let second = chat.segments(&body, "seg", &["原文"], false).unwrap();
         assert!(!second.sent);
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }

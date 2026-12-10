@@ -51,8 +51,6 @@ pub(crate) fn is_sse(s: &LlmSettings) -> bool {
 /// How a request goes out, beside what it asks ([`chat_body`], the ledger identity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Delivery {
-    /// The output budget for this request; None keeps the body's own.
-    pub max_tokens: Option<u32>,
     /// Explicit reasoning effort requested for this call; None omits the parameter.
     pub reasoning_effort: Option<ReasoningEffort>,
     /// How the answer is asked to arrive.
@@ -96,10 +94,9 @@ impl Capabilities {
         guard.reasoning_rejected = true;
     }
 
-    pub(crate) fn initial_delivery(&self, s: &LlmSettings, max_tokens: Option<u32>) -> Delivery {
+    pub(crate) fn initial_delivery(&self, s: &LlmSettings) -> Delivery {
         let snap = self.snapshot();
         Delivery {
-            max_tokens,
             reasoning_effort: if snap.reasoning_rejected {
                 None
             } else {
@@ -160,9 +157,6 @@ pub(crate) fn sent_body(s: &LlmSettings, body: &Value, delivery: Delivery) -> Va
             "stream_options".into(),
             serde_json::json!({"include_usage": true}),
         );
-    }
-    if let Some(max_tokens) = delivery.max_tokens {
-        object.insert("max_tokens".into(), max_tokens.into());
     }
     if let Some(effort) = delivery.reasoning_effort {
         object.insert("reasoning_effort".into(), effort.as_str().into());
@@ -241,13 +235,8 @@ fn chat_sse_to_chat_json(text: &str) -> Result<Value> {
     }))
 }
 
-/// 构造请求体（纯文本协议，不附带 response_format / text.format 约束）。
-pub(crate) fn chat_body(
-    s: &LlmSettings,
-    system: &str,
-    user: impl Into<Value>,
-    max_tokens: u32,
-) -> Value {
+/// 构造请求体（纯文本协议，不附带 response_format / text.format / max_tokens 约束）。
+pub(crate) fn chat_body(s: &LlmSettings, system: &str, user: impl Into<Value>) -> Value {
     match s.provider {
         LlmProvider::Codex => {
             let content = codex_content(user.into());
@@ -263,7 +252,6 @@ pub(crate) fn chat_body(
         _ => serde_json::json!({
             "model": s.model,
             "temperature": 0.0,
-            "max_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user.into()},
@@ -283,9 +271,6 @@ pub(crate) fn test_body(s: &LlmSettings, user: Value) -> Value {
         }),
         _ => serde_json::json!({
             "model": s.model,
-            // 推理模型的 reasoning 会先吃掉 token 预算：8 个 token 会导致 content
-            // 为空（finish_reason=length）的假阴性；512 够推理余量也不贵
-            "max_tokens": 512,
             "messages": [{"role": "user", "content": user}],
         }),
     }
@@ -416,7 +401,6 @@ mod tests {
                 serde_json::json!({"type": "text", "text": "输入"}),
                 serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,x"}}),
             ]),
-            100,
         );
         assert_eq!(body["instructions"], "系统指令");
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
@@ -433,9 +417,9 @@ mod tests {
             &s,
             "系统指令",
             Value::Array(vec![serde_json::json!({"type": "text", "text": "输入"})]),
-            100,
         );
         assert!(body.get("response_format").is_none());
+        assert!(body.get("max_tokens").is_none());
         assert_eq!(body["messages"][1]["content"][0]["text"], "输入");
     }
 
@@ -525,9 +509,8 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
 
     #[test]
     fn sent_bodies_stream_and_keep_what_is_asked() {
-        let body = |s: &LlmSettings| chat_body(s, "系统", Value::String("输入".into()), 16384);
+        let body = |s: &LlmSettings| chat_body(s, "系统", Value::String("输入".into()));
         let delivery = Delivery {
-            max_tokens: Some(4096),
             reasoning_effort: Some(ReasoningEffort::Low),
             ..Default::default()
         };
@@ -535,7 +518,7 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
         let sent = sent_body(&s, &body(&s), delivery);
         assert_eq!(sent["stream"], true);
         assert_eq!(sent["stream_options"]["include_usage"], true);
-        assert_eq!(sent["max_tokens"], 4096);
+        assert!(sent.get("max_tokens").is_none());
         assert_eq!(sent["reasoning_effort"], "low");
         assert_eq!(sent["messages"], body(&s)["messages"]);
 
@@ -544,7 +527,7 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
         assert_eq!(sent["reasoning_effort"], "low");
         let sent = sent_body(&s, &body(&s), Delivery::default());
         assert!(sent.get("reasoning_effort").is_none());
-        assert_eq!(sent["max_tokens"], 16384);
+        assert!(sent.get("max_tokens").is_none());
 
         let s = settings(LlmProvider::Codex);
         let sent = sent_body(&s, &body(&s), delivery);
@@ -576,9 +559,8 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
         s.reasoning_effort = Some(ReasoningEffort::Medium);
 
         assert_eq!(
-            caps.initial_delivery(&s, Some(1024)),
+            caps.initial_delivery(&s),
             Delivery {
-                max_tokens: Some(1024),
                 reasoning_effort: Some(ReasoningEffort::Medium),
                 stream: Stream::WithUsage,
             }
@@ -587,9 +569,8 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
         peer.mark_stream(Stream::Bare);
         peer.mark_reasoning_rejected();
         assert_eq!(
-            caps.initial_delivery(&s, None),
+            caps.initial_delivery(&s),
             Delivery {
-                max_tokens: None,
                 reasoning_effort: None,
                 stream: Stream::Bare,
             }
