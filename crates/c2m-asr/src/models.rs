@@ -152,7 +152,8 @@ pub fn download_size(provider: crate::config::AsrProvider, model: &str) -> Optio
     use crate::config::AsrProvider;
     const GB: f64 = (1u64 << 30) as f64;
     match (provider, model) {
-        (AsrProvider::Cpu | AsrProvider::Gpu, _) => Some(LLAMA_MODEL.size + LLAMA_MMPROJ.size),
+        // About what the hub serves; the exact size is read from it when downloading.
+        (AsrProvider::Cpu | AsrProvider::Gpu, _) => Some((2.3 * GB) as u64),
         // The sizes the Apple model choice names.
         (AsrProvider::Coreml, "qwen3-1.7b") => Some((2.3 * GB) as u64),
         (AsrProvider::Coreml, "qwen3-0.6b") => Some((1.0 * GB) as u64),
@@ -255,17 +256,16 @@ const HF_REPO: &str = "ggml-org/Qwen3-ASR-1.7B-GGUF";
 
 /// llama GGUF 模型 slug：模型目录名与 checkpoint 身份都由它派生。
 const LLAMA_MODEL_SLUG: &str = crate::config::DEFAULT_ASR_MODEL;
-const LLAMA_MODEL: crate::download::Remote = crate::download::Remote {
+/// The files only: their size and hash come from the hub when they are downloaded.
+const LLAMA_MODEL: crate::download::HubFile = crate::download::HubFile {
     repo: HF_REPO,
+    revision: "main",
     file: "Qwen3-ASR-1.7B-Q8_0.gguf",
-    size: 2_165_034_944,
-    sha256: "58e22d0532d4eacaf034cfac17a6fed159f37c41390c710186783be439d1fc57",
 };
-const LLAMA_MMPROJ: crate::download::Remote = crate::download::Remote {
+const LLAMA_MMPROJ: crate::download::HubFile = crate::download::HubFile {
     repo: HF_REPO,
+    revision: "main",
     file: "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
-    size: 355_709_344,
-    sha256: "46c1d533af3f354ceb37ce855dbceff7da7fa7cf1e6a523df3b13440bd164c0d",
 };
 
 /// 当前 llama GGUF 模型的身份字符串（checkpoint/日志用），与模型目录同源。
@@ -355,19 +355,23 @@ pub async fn download_models(root: &Path, control: &crate::dispatch::TaskControl
     let downloader = std::sync::Arc::new(crate::download::Downloader::new());
     let tasks: Vec<_> = missing
         .into_iter()
-        .map(|(remote, path)| {
+        .map(|(file, path)| {
             let downloader = downloader.clone();
             let control = control.clone();
             tokio::task::spawn_blocking(move || {
                 if path.is_file() {
                     tracing::warn!(
-                        file = remote.file,
+                        file = file.file,
                         "模型文件不完整，正在重新下载 / Model file incomplete; downloading again"
                     );
                     let _ = fs::remove_file(&path);
                     let _ = fs::remove_file(path.with_extension("manifest.json"));
                 }
-                downloader.fetch(&remote, &path, &control)
+                // Earlier versions kept partial bytes beside the file as `<name>.part`,
+                // checked against a hash this program no longer holds.
+                let _ = fs::remove_file(path.with_extension("part"));
+                let _ = fs::remove_file(path.with_extension("part.meta"));
+                downloader.fetch(&file, &path, &control)
             })
         })
         .collect();
