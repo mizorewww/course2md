@@ -43,9 +43,9 @@ impl TestKind {
     pub fn contract(self) -> &'static str {
         match self {
             Self::Speech => "speech-en-blue-notebook-seven-pages-v1",
-            Self::Proofread => "proofread-en-two-segment-ids-v1",
-            Self::Summary => "summary-en-tldr-points-outline-v1",
-            Self::Vision => "vision-en-blue-card-segment-id-v1",
+            Self::Proofread => "proofread-en-two-hashline-v2",
+            Self::Summary => "summary-en-markdown-brief-v2",
+            Self::Vision => "vision-en-blue-card-hashline-v2",
         }
     }
 
@@ -496,6 +496,12 @@ fn qwen_points_at_model_or_address(status: u16, code: &str, json: Option<&Value>
             .any(|text| text.contains("model") || text.contains("url"))
 }
 
+const PROOFREAD_ITEMS: [&str; 2] = [
+    "The student have three book.",
+    "Water freezes at zero degrees Celsius.",
+];
+const VISION_ITEMS: [&str; 1] = ["The card shown is red."];
+
 fn request_body(config: &ServiceConfiguration, kind: TestKind) -> (String, Vec<u8>) {
     if config.protocol == ServiceProtocol::SpeechTranscriptions {
         let boundary = format!("course2md-test-{}", uuid::Uuid::new_v4());
@@ -521,42 +527,31 @@ fn request_body(config: &ServiceConfiguration, kind: TestKind) -> (String, Vec<u
             ]),
         ),
         TestKind::Proofread => (
-            "Correct grammar and punctuation while preserving meaning and language. Return only JSON: {\"segments\":[{\"id\":0,\"text\":\"corrected text\"}]}. Preserve each input ID exactly once.",
-            json!(
-                "[{\"id\":0,\"text\":\"The student have three book.\"},{\"id\":1,\"text\":\"Water freezes at zero degrees Celsius.\"}]"
-            ),
+            "Correct grammar and punctuation while preserving meaning and language. Input lines use `id#hash|text`. Output only lines that need changes with the exact same `id#hash|` prefix (or `NO_CHANGES` if none). Plain text only, no code fences.",
+            json!(c2m_ai::hashline::format_lines(&PROOFREAD_ITEMS, &[])),
         ),
         TestKind::Summary => (
-            "Summarize the transcript in its original language. Return only JSON with tldr (string), key_points (array of strings), and outline (array of {t: numeric seconds, title: string, detail: string}). Preserve the concrete facts.",
+            "Summarize the transcript in its original language using plain Markdown sections only: `## TLDR`, `## KEY_POINTS` (bullet list), and `## OUTLINE` (bullet list `- [mm:ss] title | detail`). No code fences.",
             json!(
-                "[0s] Plants use sunlight to make food through photosynthesis. [8s] The process uses water and carbon dioxide and releases oxygen."
+                "[00:00] Plants use sunlight to make food through photosynthesis.\n[00:08] The process uses water and carbon dioxide and releases oxygen."
             ),
         ),
         TestKind::Vision => (
-            "Correct the transcript using the attached image. Preserve the input ID. Return only JSON: {\"segments\":[{\"id\":0,\"text\":\"corrected text\"}]}.",
+            "Correct the transcript using the attached image. Input lines use `id#hash|text`. Output the corrected line with the exact same `id#hash|` prefix. Plain text only, no code fences.",
             json!([
-                {"type":"text", "text":"[{\"id\":0,\"text\":\"The card shown is red.\"}]"},
+                {"type":"text", "text": c2m_ai::hashline::format_lines(&VISION_ITEMS, &[])},
                 {"type":"image_url", "image_url":{"url":format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(BLUE_CARD))}}
             ]),
         ),
     };
-    let mut body = json!({
+    let body = json!({
         "model":config.model, "temperature":0, "max_tokens":512,
         "messages":[{"role":"system","content":system},{"role":"user","content":user}]
     });
-    if kind != TestKind::Speech {
-        body["response_format"] = json!({"type":"json_object"});
-    }
     (
         "application/json".into(),
         serde_json::to_vec(&body).expect("sample is serializable"),
     )
-}
-
-fn filled(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|text| !text.trim().is_empty())
 }
 
 fn verify_sample(kind: TestKind, content: &str) -> Result<(), (TestOutcome, String)> {
@@ -568,46 +563,35 @@ fn verify_sample(kind: TestKind, content: &str) -> Result<(), (TestOutcome, Stri
             }
         }
         TestKind::Proofread | TestKind::Vision => {
-            let pairs = c2m_ai::llm::parse_segments(content)
-                .ok_or_else(|| contract(c2m_i18n::tr!("需要 segments 列表，每项有 id 与 text")))?;
-            let mut ids = pairs.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-            ids.sort_unstable();
-            let expected: &[usize] = if kind == TestKind::Proofread {
-                &[0, 1]
+            let items: &[&str] = if kind == TestKind::Proofread {
+                &PROOFREAD_ITEMS
             } else {
-                &[0]
+                &VISION_ITEMS
             };
-            if ids != expected || pairs.iter().any(|(_, text)| text.trim().is_empty()) {
+            let reply = c2m_ai::hashline::parse_proofread(content, items, false)
+                .ok_or_else(|| contract(c2m_i18n::tr!("需要符合行号与哈希前缀格式的校对结果")))?;
+            if let c2m_ai::hashline::ProofreadReply::Edits {
+                valid, invalid_ids, ..
+            } = reply
+                && (!invalid_ids.is_empty() || valid.iter().any(|(_, text)| text.trim().is_empty()))
+            {
                 return Err(contract(c2m_i18n::tr!(
-                    "返回段落 ID 必须与内置输入一一对应，且每段包含有效文字"
+                    "返回段落的行号或哈希前缀必须与内置输入一致，且包含有效文字"
                 )));
             }
         }
         TestKind::Summary => {
-            let value = c2m_ai::llm::extract_json_object(content).ok_or_else(|| {
-                contract(if content.contains('{') {
-                    c2m_i18n::tr!("摘要 JSON 无法解析")
-                } else {
-                    c2m_i18n::tr!("需要摘要 JSON 对象")
-                })
+            let brief = c2m_ai::brief::parse_brief(content, None).ok_or_else(|| {
+                contract(c2m_i18n::tr!("需要包含 TLDR、KEY_POINTS 与 OUTLINE 的摘要"))
             })?;
-            let list = |name| {
-                value
-                    .get(name)
-                    .and_then(Value::as_array)
-                    .filter(|items| !items.is_empty())
-            };
-            let structured = filled(value.get("tldr"))
-                && list("key_points")
-                    .is_some_and(|points| points.iter().all(|point| filled(Some(point))))
-                && list("outline").is_some_and(|items| {
-                    items.iter().all(|item| {
-                        item.get("t")
-                            .is_some_and(|time| time.is_number() || time.is_string())
-                            && filled(item.get("title"))
-                            && filled(item.get("detail"))
-                    })
-                });
+            let summary = &brief.summary;
+            let structured = !summary.tldr.trim().is_empty()
+                && !summary.key_points.is_empty()
+                && !summary.outline.is_empty()
+                && summary
+                    .outline
+                    .iter()
+                    .all(|item| !item.title.trim().is_empty() && !item.detail.trim().is_empty());
             if !structured {
                 return Err(contract(c2m_i18n::tr!(
                     "需要有效的 tldr、key_points 和带时间的 outline"
@@ -704,18 +688,13 @@ mod tests {
 
     #[test]
     fn a_summary_passes_with_whatever_production_tolerates() {
-        let body = r#"{"tldr":"Photosynthesis uses sunlight and releases oxygen.",
-            "key_points":["Plants use sunlight","They release oxygen"],
-            "outline":[{"t":0,"title":"Photosynthesis","detail":"Sunlight in, oxygen out",},],}"#;
-        for content in [
-            body.to_owned(),
-            format!("Here it is:\n```json\n{body}\n```\nDone."),
-        ] {
-            assert!(c2m_ai::llm::extract_json_object(&content).is_some());
+        let body = "## TLDR\nPhotosynthesis uses sunlight and releases oxygen.\n\n## KEY_POINTS\n- Plants use sunlight\n- They release oxygen\n\n## OUTLINE\n- [00:00] Photosynthesis | Sunlight in, oxygen out";
+        for content in [body.to_owned(), format!("```markdown\n{body}\n```")] {
+            assert!(c2m_ai::brief::parse_brief(&content, None).is_some());
             assert_eq!(verify_sample(TestKind::Summary, &content), Ok(()));
         }
-        assert!(verify_sample(TestKind::Summary, "no object here").is_err());
-        assert!(verify_sample(TestKind::Summary, "{not json}").is_err());
+        assert!(verify_sample(TestKind::Summary, "no sections here").is_err());
+        assert!(verify_sample(TestKind::Summary, "## TLDR\nOnly tldr").is_err());
     }
 
     #[test]
@@ -736,11 +715,7 @@ mod tests {
             TestOutcome::Passed
         );
         assert_eq!(
-            run(&transport(
-                200,
-                chat("{\"segments\":[{\"id\":9,\"text\":\"Something\"}]}")
-            ))
-            .outcome,
+            run(&transport(200, chat("9#00|Something"))).outcome,
             TestOutcome::ContractMismatch
         );
     }
@@ -749,9 +724,7 @@ mod tests {
     fn structurally_valid_sample_passes_without_wording_quiz() {
         let evidence = run(&transport(
             200,
-            chat(
-                "{\"segments\":[{\"id\":0,\"text\":\"Three books belong to the student.\"},{\"id\":1,\"text\":\"Ice forms at 0°C.\"}]}",
-            ),
+            chat("1#f4|Three books belong to the student.\n2#ad|Ice forms at 0°C."),
         ));
         assert_eq!(evidence.outcome, TestOutcome::Passed);
     }
@@ -977,19 +950,7 @@ mod tests {
     fn speech_and_vision_verify_nonempty_structured_replies() {
         assert!(verify_sample(TestKind::Speech, "蓝色笔记本有七页。").is_ok());
         assert!(verify_sample(TestKind::Speech, "   ").is_err());
-        assert!(
-            verify_sample(
-                TestKind::Vision,
-                "{\"segments\":[{\"id\":0,\"text\":\"卡片是蓝色的。\"}]}"
-            )
-            .is_ok()
-        );
-        assert!(
-            verify_sample(
-                TestKind::Vision,
-                "{\"segments\":[{\"id\":0,\"text\":\"\"}]}"
-            )
-            .is_err()
-        );
+        assert!(verify_sample(TestKind::Vision, "1#43|卡片是蓝色的。").is_ok());
+        assert!(verify_sample(TestKind::Vision, "1#43|").is_err());
     }
 }
