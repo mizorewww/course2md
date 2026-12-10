@@ -1,121 +1,36 @@
-//! LLM 视频摘要：基于带时间戳字幕生成 TL;DR / 核心要点 / 内容大纲。
+//! LLM 视频摘要：基于带时间戳字幕生成 TL;DR / 核心要点 / 内容大纲 / 术语表。
 //!
 //! 支持超长视频：字幕超过阈值时自动 map-reduce（分段摘要 → 合并）。
-//! 幻觉防护：仅以字幕为输入、temperature=0、json_object 结构化输出、要点带时间戳可溯源。
+//! 幻觉防护：仅以字幕为输入、temperature=0、纯文本分区 Markdown 输出、要点带时间戳可溯源。
 
+use crate::brief::{
+    self, BRIEF_CONCURRENCY, CHUNK_CHAR_LIMIT, DIRECT_CHAR_LIMIT, GlobalBrief, PER_EVENT_OVERHEAD,
+};
 use crate::llm::{self, LlmSettings};
 use crate::meta::VideoMeta;
 pub use crate::meta::{OutlineItem, Summary};
-use crate::timeline::TranscriptEvent;
+use crate::timeline::{Section, TranscriptEvent};
 use crate::tr;
 use anyhow::{Context, Result, bail};
 
-/// 直接单次摘要的最大字幕字符数。
-/// 依据：中文场景 1 字符 ≈ 1-2 token（Qwen/GPT 系分词），25_000 字符 ≈ 2.5-5 万
-/// token，加上 system/user prompt 与结构化输出，128K 上下文内仍留足余量；
-/// 英文等低 token 密度语言则更宽松。超过即走 map-reduce。
-const DIRECT_CHAR_LIMIT: usize = 25_000;
-/// map-reduce 每个分块的字符上限。
-const CHUNK_CHAR_LIMIT: usize = 25_000;
-/// 每个字幕事件在 prompt 里的非文本开销（"[mm:ss] " 时间戳前缀 + 换行符）。
-const PER_EVENT_OVERHEAD: usize = 16;
-/// map-reduce 分段摘要的并发上限：LLM 端点普遍限流，取保守的 4 路。
-const SUMMARIZE_CONCURRENCY: usize = 4;
-
-const SYSTEM_PROMPT: &str = "你是视频内容摘要助手。根据提供的带时间戳字幕为视频生成结构化摘要。\
-严格要求：1) 只依据字幕内容，严禁编造字幕中不存在的事实、数字、人名或观点；\
-2) 对不确定的信息宁可省略也不要猜测；3) 使用视频原语言输出；\
-4) 只输出一个合法 JSON 对象，不要代码围栏、不要任何多余文字。";
-
-/// The summary rules plus the shared formula convention, which a summary of a
-/// mathematical lecture needs as much as its transcript does.
-fn system_prompt() -> String {
-    format!("{SYSTEM_PROMPT} {}", llm::MATH_RULE)
-}
-
-fn build_transcript(events: &[TranscriptEvent]) -> String {
-    events
-        .iter()
-        .map(|e| format!("[{}] {}\n", crate::timeline::fmt_ts(e.start), e.text))
-        .collect()
-}
-
-fn user_prompt(transcript: &str) -> String {
-    format!(
-        "以下是视频字幕（每行 [mm:ss] 为起始时间）：\n\n{transcript}\n\n\
-请输出 JSON 对象：{{\"tldr\": \"不超过120字的一句话概述\", \
-\"key_points\": [3-6条要点，每条不超过60字], \
-\"outline\": [{{\"t\": 起始秒数(数字), \"title\": \"章节标题\", \"detail\": \"该章节内容简述，不超过100字\"}}]}}。\
-outline 按时间顺序覆盖整个视频，3-8 节。"
-    )
-}
-
-fn parse_time(v: Option<&serde_json::Value>) -> f64 {
-    if let Some(n) = v.and_then(|x| x.as_f64()) {
-        return n;
-    }
-    // 字符串形式（"01:30" / "120s" / "[90s]" 等）走共享的宽容解析；
-    // 解析失败按 0.0 处理（outline 条目缺时间不至于丢弃整条摘要）
-    v.and_then(|x| x.as_str())
-        .and_then(subtitle_parse::parse_timestamp)
-        .unwrap_or(0.0)
-}
-
-pub(crate) fn parse_summary(content: &str) -> Option<Summary> {
-    let parsed = llm::extract_json_object(content)?;
-    let text = |v: &serde_json::Value, key: &str| {
-        llm::restore_latex(v.get(key).and_then(|x| x.as_str()).unwrap_or_default())
-            .trim()
-            .to_string()
-    };
-    let list = |key: &str| {
-        parsed
-            .get(key)
-            .and_then(|v| v.as_array())
-            .map_or(&[][..], Vec::as_slice)
-    };
-    let tldr = text(&parsed, "tldr");
-    let key_points: Vec<String> = list("key_points")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .map(|s| llm::restore_latex(s.trim()))
-        .filter(|s| !s.is_empty())
-        .collect();
-    let outline: Vec<OutlineItem> = list("outline")
-        .iter()
-        .map(|v| OutlineItem {
-            t: parse_time(v.get("t")),
-            title: text(v, "title"),
-            detail: text(v, "detail"),
-        })
-        .filter(|item| !item.title.is_empty() || !item.detail.is_empty())
-        .collect();
-    if tldr.is_empty() && key_points.is_empty() && outline.is_empty() {
-        return None;
-    }
-    Some(Summary {
-        tldr,
-        key_points,
-        outline,
-    })
-}
-
-/// One requested summary scope. A protocol failure is retained, never hidden by another paid request.
-fn request_summary(
+/// One requested brief scope. A protocol failure is retained, never hidden by another paid request.
+fn request_brief(
     chat: &llm::Chat<'_>,
     s: &LlmSettings,
+    system: &str,
     user: &str,
     description: &str,
+    max_sections: Option<usize>,
 ) -> Result<(String, bool)> {
-    let body = crate::provider::chat_body(s, &system_prompt(), user, llm::CHAT_MAX_TOKENS);
+    let body = crate::provider::chat_body(s, system, user, llm::CHAT_MAX_TOKENS);
     chat.send(
         &body,
         description,
-        crate::provider::Delivery::default(),
+        chat.initial_delivery(None),
         false,
         &|content, _| {
             anyhow::ensure!(
-                parse_summary(content).is_some(),
+                brief::parse_brief(content, max_sections).is_some(),
                 tr!("服务返回的摘要结构无效 / Invalid summary structure")
             );
             Ok(())
@@ -135,38 +50,6 @@ pub fn failure_message(error: &anyhow::Error) -> String {
     message.trim().to_string()
 }
 
-fn split_chunks(events: &[TranscriptEvent], char_limit: usize) -> Vec<Vec<TranscriptEvent>> {
-    let mut chunks: Vec<Vec<TranscriptEvent>> = vec![];
-    let mut cur: Vec<TranscriptEvent> = vec![];
-    let mut cur_chars = 0usize;
-    for e in events {
-        let c = e.text.chars().count() + PER_EVENT_OVERHEAD;
-        if !cur.is_empty() && cur_chars + c > char_limit {
-            chunks.push(std::mem::take(&mut cur));
-            cur_chars = 0;
-        }
-        cur.push(e.clone());
-        cur_chars += c;
-    }
-    if !cur.is_empty() {
-        chunks.push(cur);
-    }
-    chunks
-}
-
-/// 视频元信息（标题/UP主）作为背景注入 prompt，提升摘要相关性；
-/// 幻觉防护不变——SYSTEM_PROMPT 仍要求只依据字幕内容。
-fn meta_context(meta: &VideoMeta) -> String {
-    let mut s = String::new();
-    if !meta.title.trim().is_empty() {
-        s.push_str(&format!("视频标题：{}\n", meta.title.trim()));
-    }
-    if !meta.uploader.trim().is_empty() {
-        s.push_str(&format!("UP主/作者：{}\n", meta.uploader.trim()));
-    }
-    if s.is_empty() { s } else { format!("{s}\n") }
-}
-
 /// 主入口：对全部字幕生成摘要；超长自动 map-reduce。
 pub async fn summarize(
     s: &LlmSettings,
@@ -174,59 +57,106 @@ pub async fn summarize(
     meta: &VideoMeta,
     control: &crate::dispatch::TaskControl,
 ) -> Result<Summary> {
+    let section = Section {
+        t: events.first().map_or(0.0, |e| e.start),
+        end: events.last().map_or(0.0, |e| e.end),
+        image: String::new(),
+        speech: events.to_vec(),
+    };
+    brief_sections(
+        s,
+        &[section],
+        meta,
+        false,
+        true,
+        control,
+        crate::provider::Capabilities::new(),
+    )
+    .await
+    .map(|global| global.summary)
+}
+
+/// Pass 0 全局简报：单次（或超长 map-reduce）生成摘要、术语表及可选的视觉页码筛选。
+pub async fn brief_sections(
+    s: &LlmSettings,
+    sections: &[Section],
+    meta: &VideoMeta,
+    request_visual: bool,
+    emit_progress: bool,
+    control: &crate::dispatch::TaskControl,
+    capabilities: crate::provider::Capabilities,
+) -> Result<GlobalBrief> {
     // 空转写直接报错：发给模型只会得到编造内容或报错，浪费请求
-    if events.is_empty() {
+    if sections.iter().all(|sec| sec.speech.is_empty()) {
         bail!(tr!(
             "转写为空，无法摘要 / Transcript is empty; cannot summarize"
         ));
     }
     llm::validate(s)?;
-    let (s, events, ctx, control) = (
-        s.clone(),
-        events.to_vec(),
-        meta_context(meta),
-        control.clone(),
-    );
-    tokio::task::spawn_blocking(move || summarize_blocking(&s, &events, &ctx, &control))
-        .await
-        .context(tr!(
-            "生成摘要时意外中断 / Summary generation was interrupted"
-        ))?
+    let (s, sections, meta, control) =
+        (s.clone(), sections.to_vec(), meta.clone(), control.clone());
+    tokio::task::spawn_blocking(move || {
+        brief_blocking(
+            &s,
+            &sections,
+            &meta,
+            request_visual,
+            emit_progress,
+            &control,
+            capabilities,
+        )
+    })
+    .await
+    .context(tr!(
+        "生成摘要时意外中断 / Summary generation was interrupted"
+    ))?
 }
 
-fn summarize_blocking(
+fn brief_blocking(
     s: &LlmSettings,
-    events: &[TranscriptEvent],
-    ctx: &str,
+    sections: &[Section],
+    meta: &VideoMeta,
+    request_visual: bool,
+    emit_progress: bool,
     control: &crate::dispatch::TaskControl,
-) -> Result<Summary> {
-    let chat = llm::Chat::new(s, llm::Purpose::Summary, control);
+    capabilities: crate::provider::Capabilities,
+) -> Result<GlobalBrief> {
+    let chat = llm::Chat::with_capabilities(s, llm::Purpose::Summary, control, capabilities);
     let invalid = || tr!("服务返回的摘要结构无效 / Invalid summary response");
-    let range = |chunk: &[TranscriptEvent]| {
-        let edge = |event: Option<&TranscriptEvent>, at: fn(&TranscriptEvent) -> f64| {
-            event
-                .map(|e| crate::timeline::fmt_ts(at(e)))
-                .unwrap_or_default()
-        };
-        (
-            edge(chunk.first(), |e| e.start),
-            edge(chunk.last(), |e| e.end),
-        )
+    let max_sections = request_visual.then_some(sections.len());
+    let system = brief::system_prompt(request_visual);
+    let edge = |event: Option<&TranscriptEvent>, at: fn(&TranscriptEvent) -> f64| {
+        event
+            .map(|e| crate::timeline::fmt_ts(at(e)))
+            .unwrap_or_default()
     };
-    let summary_of = |chunk: &[TranscriptEvent], description: &str| -> Result<(Summary, bool)> {
-        let user = user_prompt(&format!("{ctx}{}", build_transcript(chunk)));
-        let (content, sent) = request_summary(&chat, s, &user, description)?;
-        let summary = parse_summary(&content).context(invalid())?;
-        Ok((summary, sent))
+    let brief_of = |transcript: &str, description: &str| -> Result<(GlobalBrief, bool)> {
+        let user = brief::user_prompt(meta, transcript, request_visual);
+        let (content, sent) = request_brief(&chat, s, &system, &user, description, max_sections)?;
+        let parsed = brief::parse_brief(&content, max_sections).context(invalid())?;
+        Ok((parsed, sent))
     };
-    let total_chars: usize = events
+    let total_chars: usize = sections
         .iter()
+        .flat_map(|sec| sec.speech.iter())
         .map(|e| e.text.chars().count() + PER_EVENT_OVERHEAD)
         .sum();
     if total_chars <= DIRECT_CHAR_LIMIT {
-        let (first, last) = range(events);
-        return summary_of(
-            events,
+        let first = edge(
+            sections.iter().flat_map(|sec| sec.speech.iter()).next(),
+            |e| e.start,
+        );
+        let last = edge(
+            sections
+                .iter()
+                .rev()
+                .flat_map(|sec| sec.speech.iter().rev())
+                .next(),
+            |e| e.end,
+        );
+        let transcript = brief::build_sectioned_transcript(sections, request_visual);
+        return brief_of(
+            &transcript,
             &tr!(
                 "生成整篇摘要（{}–{}） / Generate the full summary ({}–{})",
                 first,
@@ -235,10 +165,10 @@ fn summarize_blocking(
                 last
             ),
         )
-        .map(|(summary, _)| summary);
+        .map(|(parsed, _)| parsed);
     }
-    // ---- map-reduce：分段按 SUMMARIZE_CONCURRENCY 并发 ----
-    let chunks = split_chunks(events, CHUNK_CHAR_LIMIT);
+    // ---- map-reduce：分段按 BRIEF_CONCURRENCY 并发 ----
+    let chunks = brief::split_section_events(sections, CHUNK_CHAR_LIMIT);
     tracing::info!(
         chunks = chunks.len(),
         chars = total_chars,
@@ -247,22 +177,24 @@ fn summarize_blocking(
     let total = chunks.len();
     // The parts answered so far, for the desktop to time the rest by; the merge
     // that follows is the stage's finishing step.
-    let pb = crate::progress::Bar::new(crate::progress::Stage::Summary, total as u64)
-        .with_template("{spinner:.green} summary {pos}/{len} [{bar:32.cyan/blue}] {msg}")
-        .with_unit(crate::progress::Unit::Batches);
-    crate::progress::workers(
-        crate::progress::Stage::Summary,
-        SUMMARIZE_CONCURRENCY.min(total),
-    );
-    pb.set_position(0);
-    let partials = crate::pool::map_pool(
-        chunks.into_iter().enumerate().collect(),
-        SUMMARIZE_CONCURRENCY,
-        control,
-        |(index, chunk)| {
-            let (first, last) = range(&chunk);
-            let outcome = summary_of(
-                &chunk,
+    let pb = emit_progress.then(|| {
+        let bar = crate::progress::Bar::new(crate::progress::Stage::Summary, total as u64)
+            .with_template("{spinner:.green} summary {pos}/{len} [{bar:32.cyan/blue}] {msg}")
+            .with_unit(crate::progress::Unit::Batches);
+        crate::progress::workers(
+            crate::progress::Stage::Summary,
+            BRIEF_CONCURRENCY.min(total),
+        );
+        bar.set_position(0);
+        bar
+    });
+    let run_chunk =
+        |(index, chunk): (usize, Vec<(usize, TranscriptEvent)>)| -> Result<GlobalBrief> {
+            let first = edge(chunk.first().map(|(_, e)| e), |e| e.start);
+            let last = edge(chunk.last().map(|(_, e)| e), |e| e.end);
+            let transcript = brief::build_chunk_transcript(&chunk, request_visual);
+            let outcome = brief_of(
+                &transcript,
                 &tr!(
                     "生成第 {}/{} 部分摘要（{}–{}） / Generate summary part {}/{} ({}–{})",
                     index + 1,
@@ -282,73 +214,59 @@ fn summarize_blocking(
                     .find_map(|cause| cause.downcast_ref::<crate::dispatch::Failure>())
                     .is_some_and(|failure| failure.sent),
             };
-            if sent {
-                pb.advance(1);
-            } else {
-                pb.advance_replayed(1);
+            if let Some(pb) = &pb {
+                if sent {
+                    pb.advance(1);
+                } else {
+                    pb.advance_replayed(1);
+                }
             }
-            outcome.map(|(summary, _)| summary)
-        },
-    )?;
-    pb.finish();
-    // 合并分段摘要
-    let mut input = ctx.to_owned();
-    for (idx, sm) in partials.iter().enumerate() {
-        input.push_str(&format!("== 第 {} 段摘要 ==\n", idx + 1));
-        if !sm.tldr.is_empty() {
-            input.push_str(&format!("概述：{}\n", sm.tldr));
-        }
-        for p in &sm.key_points {
-            input.push_str(&format!("- {p}\n"));
-        }
-        for o in &sm.outline {
-            input.push_str(&format!("- [{:.0}s] {}：{}\n", o.t, o.title, o.detail));
-        }
-        input.push('\n');
+            outcome.map(|(parsed, _)| parsed)
+        };
+    let mut indexed = chunks.into_iter().enumerate();
+    let mut partials = Vec::with_capacity(total);
+    // Warm up session capabilities on the first chunk before concurrent fan-out.
+    if let Some(first_chunk) = indexed.next() {
+        partials.push(run_chunk(first_chunk)?);
     }
-    let (combined, _) = request_summary(
+    let rest: Vec<_> = indexed.collect();
+    if !rest.is_empty() {
+        partials.extend(crate::pool::map_pool(
+            rest,
+            BRIEF_CONCURRENCY,
+            control,
+            run_chunk,
+        )?);
+    }
+    if let Some(pb) = pb {
+        pb.finish();
+    }
+    // 合并分段摘要
+    let visual_sections = if request_visual {
+        brief::merge_visual_sections(&partials, sections.len())
+    } else {
+        Vec::new()
+    };
+    let merge_system = brief::system_prompt(false);
+    let merge_user = brief::merge_user_prompt(meta, &partials);
+    let (combined, _) = request_brief(
         &chat,
         s,
-        &format!(
-            "以下是各分段的摘要（时间已按原视频绝对秒数标注）：\n\n{input}\n\n\
-请合并为整个视频的最终摘要，输出 JSON：{{\"tldr\": \"不超过150字的一句话概述\", \
-\"key_points\": [整个视频的3-8条要点], \
-\"outline\": [{{\"t\":秒,\"title\":\"章节标题\",\"detail\":\"简述\"}}]}}"
-        ),
+        &merge_system,
+        &merge_user,
         tr!("将全部分段摘要合并为整篇摘要 / Merge all partial summaries into the full summary"),
+        None,
     )?;
-    parse_summary(&combined).context(tr!(
+    let mut merged = brief::parse_brief(&combined, None).context(tr!(
         "摘要合并未完成，已保存各段已确认结果 / Summary merge failed; completed parts retained"
-    ))
+    ))?;
+    merged.visual_sections = visual_sections;
+    Ok(merged)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_summary_tolerates_fences_and_trailing_commas() {
-        let content = "```json\n{\"tldr\": \"讲编译原理\", \"key_points\": [\"词法\",\"语法\",], \"outline\": [{\"t\": \"00:30\", \"title\": \"开场\", \"detail\": \"介绍\"}]}\n```";
-        let sm = parse_summary(content).unwrap();
-        assert_eq!(sm.tldr, "讲编译原理");
-        assert_eq!(sm.key_points.len(), 2);
-        assert_eq!(sm.outline.len(), 1);
-        assert!(
-            (sm.outline[0].t - 30.0).abs() < 1e-6,
-            "mm:ss 字符串时间可解析"
-        );
-    }
-
-    #[test]
-    fn parse_time_accepts_seconds_suffix() {
-        // map-reduce 合并输入按 [{:.0}s] 标注时间
-        let v = serde_json::json!("120s");
-        assert!((parse_time(Some(&v)) - 120.0).abs() < 1e-6);
-        let v = serde_json::json!("[90s]");
-        assert!((parse_time(Some(&v)) - 90.0).abs() < 1e-6);
-        let v = serde_json::json!("01:30");
-        assert!((parse_time(Some(&v)) - 90.0).abs() < 1e-6);
-    }
 
     #[tokio::test]
     async fn empty_transcript_bails() {

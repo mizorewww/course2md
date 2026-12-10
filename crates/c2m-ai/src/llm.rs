@@ -4,8 +4,8 @@
 //! 支持 OpenAI 兼容 /chat/completions 端点；所有配置项均可被命令行覆盖。
 //! 关闭时每次任务结束打印开启提示（可用配置项或 `--no-llm-hint` 关闭）。
 //!
-//! 视觉校对（`vision = true`）：按 Section 分批，每个请求附该节幻灯片截图，
-//! 供模型校正技术词汇拼写；请求失败时该批保留原文，不改发纯文本请求。
+//! 视觉校对（`vision = true`）：由全局简报按需筛选需要看图的页面，跨节组批后
+//! 仅在命中页的批次末尾附高清截图（每批最多 2 张），供模型核对公式、代码与术语拼写。
 
 pub use crate::llm_settings::{LlmProvider, LlmSettings};
 use crate::progress::Stage;
@@ -26,8 +26,7 @@ pub const DEFAULT_PROMPT: &str = "你是视频逐字稿校对器。输入的每�
 /// 阅读器与导出按 `$` / `$$` 识别公式并排版。
 pub(crate) const MATH_RULE: &str = "数学公式、符号与表达式一律写成 LaTeX：行内公式用 $...$ 包围，\
 独立成行的公式用 $$...$$ 包围（如 $f(x)=x^2$、$$\\int_a^b f(x)\\,dx$$）；\
-口述的公式（如“x 的平方”“从 a 到 b 积分”）同样改写为 LaTeX；没有公式时不要添加 $。\
-JSON 字符串里的反斜杠必须写成 \\\\（如 \\\\frac）。";
+口述的公式（如“x 的平方”“从 a 到 b 积分”）同样改写为 LaTeX；没有公式时不要添加 $。";
 
 /// The proofreading output rule and the vision note, appended to the prompt.
 ///
@@ -40,47 +39,26 @@ struct ProofreadingRule {
 }
 
 const PROOFREADING_RULE: ProofreadingRule = ProofreadingRule {
-    rule: " 输出为 JSON 对象 {\"segments\":[{\"id\":序号,\"text\":校对后的文本}]}，id 必须与输入一一对应；纯语气词条目的 text 为空字符串。",
-    vision_note: " 消息附带该段对应的课件截图，仅用于校正术语拼写与专有名词，不要描述或评论图片本身。",
+    rule: " 输入为带行号与两位哈希锚点的纯文本（格式 `行号#两位哈希|文本`，可能含 `### Slide N` 分节标题）。\
+输出规则：仅输出需要修改或删除的行，保持完全相同的 `行号#两位哈希|` 前缀；无需修改的行严禁输出；\
+若本批全部无需修改，只输出 `NO_CHANGES`；纯语气词条目输出 `行号#两位哈希|`（竖线后留空）表示删除。\
+支持在行内或跨行输出 `$$...$$` 独立公式；不要输出代码围栏或额外解释。",
+    vision_note: " 消息末尾附带本批对应的课件高清截图（与正文中 `### Slide N` 对应），仅用于核对公式、代码、术语拼写与专有名词，不要描述或评论图片本身。",
 };
 
-/// The rule as 2.0.1 and earlier sent it from the CLI in English, Traditional Chinese
-/// and Japanese, when it still followed the interface language. Receipts those
-/// versions saved stay valid ([`former_proofreading_bodies`]).
-const FORMER_PROOFREADING_RULES: [ProofreadingRule; 3] = [
-    ProofreadingRule {
-        rule: " Output a JSON object {\"segments\":[{\"id\":index,\"text\":proofread text}]}; each id must match the input one-to-one; for entries that contain only filler words, text is an empty string. ",
-        vision_note: " The message is accompanied by a screenshot of the courseware corresponding to the paragraph. It is only used to correct the spelling of terms and proper nouns. Do not describe or comment on the picture itself.",
-    },
-    ProofreadingRule {
-        rule: " 輸出為 JSON 物件 {\"segments\":[{\"id\":序號,\"text\":校對後的文字}]}，id 必須與輸入一一對應；純語氣詞條目的 text 為空字串。",
-        vision_note: " 訊息附帶該段對應的課件截圖，僅用於校正術語拼寫與專有名詞，不要描述或評論圖片本身。",
-    },
-    ProofreadingRule {
-        rule: " JSON オブジェクト {\"segments\":[{\"id\":番号,\"text\":校正後のテキスト}]} として出力してください。id は入力と一対一で対応させてください。フィラー（つなぎ言葉）だけの項目は text を空文字列にしてください。",
-        vision_note: " メッセージには、その段落に対応するコースウェアのスクリーンショットが添付されています。用語や固有名詞のスペルを修正するためにのみ使用されます。画像自体について説明したりコメントしたりしないでください。",
-    },
-];
-
 impl ProofreadingRule {
-    fn system(&self, prompt: &str, vision: bool) -> String {
+    fn system(&self, shared_prefix: &str, prompt: &str, vision: bool) -> String {
         let note = if vision { self.vision_note } else { "" };
-        format!("{prompt}{}{note} {MATH_RULE}", self.rule)
+        if shared_prefix.trim().is_empty() {
+            format!("{prompt}{}{note} {MATH_RULE}", self.rule)
+        } else {
+            format!("{shared_prefix}\n\n{prompt}{}{note} {MATH_RULE}", self.rule)
+        }
     }
 }
 
 /// The connection test's question; see [`PROOFREADING_RULE`].
 const TEST_QUESTION: &str = "只回复两个字符：ok";
-
-/// 每次请求合并的语音段数。
-const BATCH: usize = 20;
-
-/// The most transcript characters one request carries. Proofreading and translation
-/// answer with about as much text as they are given, so this bounds the answer too:
-/// 1,500 CJK characters are roughly 1,500–2,500 tokens out, a few seconds to half a
-/// minute of generation. Most 20-paragraph batches stay within it, so they are the
-/// same requests (and receipts) as before; only the long ones are split.
-const BATCH_CHARS: usize = 1_500;
 
 /// The output budget for proofreading or translating `items`: twice their length
 /// (a token per CJK character at worst, with room for rewording), the JSON around
@@ -304,32 +282,68 @@ pub struct PolishReport {
     pub first_failure: Option<c2m_core::outcome::FirstFailure>,
 }
 
-/// A transcript batch: at most [`BATCH`] events and [`BATCH_CHARS`] characters, and
-/// the slide image sent with them.
-type Chunk<'a> = (Option<std::path::PathBuf>, Vec<&'a mut TranscriptEvent>);
+/// A planned transcript batch: its events, optional `### Slide N` offsets, and
+/// up to two slide image paths attached at the end of the user message.
+struct Chunk<'a> {
+    slide_labels: Vec<(usize, usize)>,
+    images: Vec<(usize, std::path::PathBuf)>,
+    events: Vec<&'a mut TranscriptEvent>,
+}
 
-/// Cuts `events` into batches in order, between events and never inside one: a
-/// batch closes at [`BATCH`] events or before the event that would take it past
-/// [`BATCH_CHARS`]. An event longer than that on its own is a batch by itself.
-fn into_chunks<'a>(
-    image: Option<std::path::PathBuf>,
-    events: impl Iterator<Item = &'a mut TranscriptEvent>,
-    chunks: &mut Vec<Chunk<'a>>,
-) {
-    let mut batch = Vec::new();
-    let mut chars = 0;
-    for event in events {
-        let length = event.text.chars().count();
-        if !batch.is_empty() && (batch.len() == BATCH || chars + length > BATCH_CHARS) {
-            chunks.push((image.clone(), std::mem::take(&mut batch)));
-            chars = 0;
+/// Maps planner coordinates onto mutable references into `sections`.
+fn materialize_chunks<'a>(
+    sections: &'a mut [Section],
+    planned: Vec<crate::planner::PlannedBatch>,
+) -> Vec<Chunk<'a>> {
+    let mut by_coord: std::collections::HashMap<(usize, usize), &'a mut TranscriptEvent> = sections
+        .iter_mut()
+        .enumerate()
+        .flat_map(|(sec_idx, section)| {
+            section
+                .speech
+                .iter_mut()
+                .enumerate()
+                .map(move |(ev_idx, ev)| ((sec_idx, ev_idx), ev))
+        })
+        .collect();
+    planned
+        .into_iter()
+        .filter_map(|batch| {
+            let events: Vec<&'a mut TranscriptEvent> = batch
+                .coords
+                .into_iter()
+                .filter_map(|coord| by_coord.remove(&coord))
+                .collect();
+            (!events.is_empty()).then_some(Chunk {
+                slide_labels: batch.slide_labels,
+                images: batch.images,
+                events,
+            })
+        })
+        .collect()
+}
+
+/// Recomputes `### Slide N` offsets when a batch is sliced for truncation or halving.
+fn remap_slide_labels(labels: &[(usize, usize)], kept_indices: &[usize]) -> Vec<(usize, usize)> {
+    if labels.is_empty() || kept_indices.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut last_slide: Option<usize> = None;
+    for (new_pos, &orig_idx) in kept_indices.iter().enumerate() {
+        let active = labels
+            .iter()
+            .rev()
+            .find(|&&(offset, _)| offset <= orig_idx)
+            .map(|&(_, slide)| slide);
+        if let Some(slide) = active
+            && last_slide != Some(slide)
+        {
+            out.push((new_pos, slide));
+            last_slide = Some(slide);
         }
-        chars += length;
-        batch.push(event);
     }
-    if !batch.is_empty() {
-        chunks.push((image, batch));
-    }
+    out
 }
 
 /// One AI step's batch requests and what each answer does to its events.
@@ -396,7 +410,7 @@ fn refused(failure: &crate::dispatch::Failure) -> bool {
 
 impl<B, A> Batches<'_, B, A>
 where
-    B: Fn(&[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
+    B: Fn(&[&str], &[(usize, usize)], &[(usize, String)]) -> Result<serde_json::Value> + Sync,
     A: Fn(&mut [&mut TranscriptEvent], &[(usize, String)]) + Sync,
 {
     /// Sends `events` as one request and applies the answer. An answer cut off at
@@ -411,7 +425,8 @@ where
     /// the events finished, and why the others were not.
     fn send(
         &self,
-        image: Option<&str>,
+        images: &[(usize, String)],
+        slide_labels: &[(usize, usize)],
         events: &mut [&mut TranscriptEvent],
         splits: u32,
         full_budget: bool,
@@ -447,7 +462,7 @@ where
         };
         let items: Vec<&str> = events.iter().map(|e| e.text.as_str()).collect();
         let budget = (!full_budget).then(|| batch_max_tokens(&items));
-        let answer = (self.body_for)(&items, image).and_then(|body| {
+        let answer = (self.body_for)(&items, slide_labels, images).and_then(|body| {
             self.chat
                 .segments(&body, &description, &items, budget, part)
         });
@@ -456,7 +471,7 @@ where
             Err(error) if !part => {
                 let first_sent = error_was_sent(&error);
                 let (done, rest_error, more_sent) =
-                    self.isolate(image, events, splits, unfinished(error));
+                    self.isolate(images, slide_labels, events, splits, unfinished(error));
                 return (done, rest_error, first_sent || more_sent);
             }
             Err(error) => {
@@ -465,41 +480,47 @@ where
             }
         };
         let sent = answer.sent;
-        if !answer.segments.is_empty() {
+        if !answer.empty_truncated && (answer.unfinished.is_empty() || !answer.segments.is_empty())
+        {
             self.answered
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         (self.apply)(events, &answer.segments);
-        if !answer.truncated {
+        if answer.unfinished.is_empty() && !answer.empty_truncated {
             return (events.len(), None, sent);
         }
-        let finished: std::collections::HashSet<usize> =
-            answer.segments.iter().map(|(id, _)| *id).collect();
+        let unfinished_set: std::collections::HashSet<usize> =
+            answer.unfinished.iter().copied().collect();
         let total = events.len();
-        let mut rest: Vec<&mut TranscriptEvent> = events
-            .iter_mut()
-            .enumerate()
-            .filter(|(index, _)| !finished.contains(index))
-            .map(|(_, event)| &mut **event)
-            .collect();
+        let mut rest_indices = Vec::new();
+        let mut rest: Vec<&mut TranscriptEvent> = Vec::new();
+        for (index, event) in events.iter_mut().enumerate() {
+            if unfinished_set.contains(&index) {
+                rest_indices.push(index);
+                rest.push(&mut **event);
+            }
+        }
+        let done = total - rest.len();
         tracing::info!(
-            finished = finished.len(),
+            finished = done,
             rest = rest.len(),
             "AI 回答没有完成全部段落，补发未完成的部分 / The answer did not finish every paragraph; asking again for the rest"
         );
-        let done = total - rest.len();
         if rest.is_empty() {
             return (done, None, sent);
         }
         if done > 0 {
-            let (more, error, more_sent) = self.send(image, &mut rest, splits, false, part);
+            let rest_labels = remap_slide_labels(slide_labels, &rest_indices);
+            let (more, error, more_sent) =
+                self.send(images, &rest_labels, &mut rest, splits, false, part);
             return (done + more, error, sent || more_sent);
         }
         // Codex takes no output limit from here: its full budget is the same request.
         let budgeted = self.chat.settings.provider != LlmProvider::Codex;
         match after_empty_answer(rest.len(), splits, full_budget, budgeted) {
             EmptyAnswer::FullBudget => {
-                let (more, error, more_sent) = self.send(image, &mut rest, splits, true, part);
+                let (more, error, more_sent) =
+                    self.send(images, slide_labels, &mut rest, splits, true, part);
                 (more, error, sent || more_sent)
             }
             EmptyAnswer::GiveUp => (
@@ -511,12 +532,16 @@ where
             ),
             EmptyAnswer::Halve => {
                 let middle = rest.len() / 2;
+                let left_indices: Vec<usize> = (0..middle).collect();
+                let right_indices: Vec<usize> = (middle..rest.len()).collect();
+                let left_labels = remap_slide_labels(slide_labels, &left_indices);
+                let right_labels = remap_slide_labels(slide_labels, &right_indices);
                 let (left, right) = rest.split_at_mut(middle);
                 // The full budget did not do for the whole; the halves start with it.
                 let (left_done, left_error, left_sent) =
-                    self.send(image, left, splits + 1, budgeted, part);
+                    self.send(images, &left_labels, left, splits + 1, budgeted, part);
                 let (right_done, right_error, right_sent) =
-                    self.send(image, right, splits + 1, budgeted, part);
+                    self.send(images, &right_labels, right, splits + 1, budgeted, part);
                 (
                     left_done + right_done,
                     left_error.or(right_error),
@@ -540,7 +565,8 @@ where
     /// are never split.
     fn isolate(
         &self,
-        image: Option<&str>,
+        images: &[(usize, String)],
+        slide_labels: &[(usize, usize)],
         events: &mut [&mut TranscriptEvent],
         splits: u32,
         unfinished: Unfinished,
@@ -554,10 +580,15 @@ where
             unfinished.error
         );
         let middle = events.len() / 2;
+        let left_indices: Vec<usize> = (0..middle).collect();
+        let right_indices: Vec<usize> = (middle..events.len()).collect();
+        let left_labels = remap_slide_labels(slide_labels, &left_indices);
+        let right_labels = remap_slide_labels(slide_labels, &right_indices);
         let (left, right) = events.split_at_mut(middle);
-        let (left_done, left_failed, left_sent) = self.send(image, left, splits + 1, false, true);
+        let (left_done, left_failed, left_sent) =
+            self.send(images, &left_labels, left, splits + 1, false, true);
         let (right_done, right_failed, right_sent) =
-            self.send(image, right, splits + 1, false, true);
+            self.send(images, &right_labels, right, splits + 1, false, true);
         let mut sent = left_sent || right_sent;
         let whole_refused = left_done + right_done == 0
             && [&left_failed, &right_failed].iter().all(|failed| {
@@ -571,13 +602,13 @@ where
         }
         let mut done = left_done + right_done;
         let mut first = None;
-        for (half, half_done, failed) in [
-            (left, left_done, left_failed),
-            (right, right_done, right_failed),
+        for (half, half_labels, half_done, failed) in [
+            (left, left_labels, left_done, left_failed),
+            (right, right_labels, right_done, right_failed),
         ] {
             let Some(failed) = failed else { continue };
             let (more, still, more_sent) = if half_done == 0 {
-                self.isolate(image, half, splits + 1, failed)
+                self.isolate(images, &half_labels, half, splits + 1, failed)
             } else {
                 (0, Some(failed), false)
             };
@@ -658,13 +689,16 @@ const MAX_SPLITS: u32 = 2;
 /// Every request goes through the task's ledger, so running a step again with the
 /// same control is a retry of what failed: finished batches are read back from
 /// their receipts and only the unfinished ones are sent.
-fn run_batches(
+#[allow(clippy::too_many_arguments)]
+fn run_batches<'a>(
     s: &LlmSettings,
     purpose: Purpose,
-    chunks: Vec<Chunk<'_>>,
+    chunks: Vec<Chunk<'a>>,
     attempted: usize,
     control: &crate::dispatch::TaskControl,
-    body_for: impl Fn(&[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
+    capabilities: crate::provider::Capabilities,
+    body_for: impl Fn(&[&str], &[(usize, usize)], &[(usize, String)]) -> Result<serde_json::Value>
+    + Sync,
     apply: impl Fn(&mut [&mut TranscriptEvent], &[(usize, String)]) + Sync,
 ) -> Result<PolishReport> {
     let label = if purpose == Purpose::Proofreading {
@@ -683,7 +717,7 @@ fn run_batches(
     crate::progress::workers(purpose.usage_stage(), workers.min(chunks.len()));
     pb.set_position(0);
     let batches = Batches {
-        chat: Chat::new(s, purpose, control),
+        chat: Chat::with_capabilities(s, purpose, control, capabilities),
         purpose,
         body_for,
         apply,
@@ -711,51 +745,77 @@ fn run_batches(
             first: unfinished.first_failure(),
         }
     };
-    let mut results = crate::pool::map_pool(
-        chunks,
-        workers,
-        control,
-        |(image_path, mut chunk): Chunk<'_>| {
-            let image = image_path
-                .as_deref()
-                .and_then(|path| section_image_b64(path, &batches.warned));
-            let (mut done, mut unfinished, mut sent) =
-                batches.send(image.as_deref(), &mut chunk, 0, false, false);
-            // If an earlier run saved `repeats` receipts without any completed
-            // full-budget/split escalation, the first pass probed the saved tree
-            // (`!sent`); ask cleanly now.
-            if done == 0
-                && !sent
-                && unfinished
-                    .as_ref()
-                    .is_some_and(|u| u.error.is::<crate::dispatch::Repeats>())
-            {
-                (done, unfinished, sent) =
-                    batches.send(image.as_deref(), &mut chunk, 0, false, false);
-            }
-            if sent {
-                pb.advance(1);
-            } else {
-                pb.advance_replayed(1);
-            }
-            // A batch that met only a passing failure (a busy service, a lost
-            // answer) gets one more try once the others are done.
-            let again = s.auto_retry
-                && done == 0
-                && unfinished
-                    .as_ref()
-                    .and_then(Unfinished::failure)
-                    .is_some_and(|failure| {
-                        failure.retryable && !failure.unusable && !refused(failure)
-                    });
-            Ok(BatchResult {
-                done,
-                size: chunk.len(),
-                cause: unfinished.as_ref().map(record),
-                again: again.then_some((image, chunk)),
-            })
-        },
-    )?;
+    let process_chunk = |mut chunk: Chunk<'a>| -> Result<BatchResult<'a>> {
+        let images = encode_slide_images(&chunk.images, &batches.warned);
+        let (mut done, mut unfinished, mut sent) = batches.send(
+            &images,
+            &chunk.slide_labels,
+            &mut chunk.events,
+            0,
+            false,
+            false,
+        );
+        // If an earlier run saved `repeats` receipts without any completed
+        // full-budget/split escalation, the first pass probed the saved tree
+        // (`!sent`); ask cleanly now.
+        if done == 0
+            && !sent
+            && unfinished
+                .as_ref()
+                .is_some_and(|u| u.error.is::<crate::dispatch::Repeats>())
+        {
+            (done, unfinished, sent) = batches.send(
+                &images,
+                &chunk.slide_labels,
+                &mut chunk.events,
+                0,
+                false,
+                false,
+            );
+        }
+        if sent {
+            pb.advance(1);
+        } else {
+            pb.advance_replayed(1);
+        }
+        // A batch that met only a passing failure (a busy service, a lost
+        // answer) gets one more try once the others are done.
+        let again = s.auto_retry
+            && done == 0
+            && unfinished
+                .as_ref()
+                .and_then(Unfinished::failure)
+                .is_some_and(|failure| failure.retryable && !failure.unusable && !refused(failure));
+        Ok(BatchResult {
+            done,
+            size: chunk.events.len(),
+            cause: unfinished.as_ref().map(record),
+            again: again.then_some(RetryBatch {
+                images,
+                slide_labels: chunk.slide_labels,
+                events: chunk.events,
+            }),
+        })
+    };
+    let mut results = Vec::with_capacity(total);
+    let mut iter = chunks.into_iter();
+    // Run chunk #0 alone before concurrent fan-out to warm prefix cache and negotiate capabilities.
+    if total > 1
+        && workers > 1
+        && let Some(first_chunk) = iter.next()
+    {
+        control.check()?;
+        results.push(process_chunk(first_chunk)?);
+    }
+    let remaining: Vec<Chunk<'_>> = iter.collect();
+    if !remaining.is_empty() {
+        results.extend(crate::pool::map_pool(
+            remaining,
+            workers,
+            control,
+            process_chunk,
+        )?);
+    }
     let second: Vec<_> = results
         .iter_mut()
         .enumerate()
@@ -767,12 +827,17 @@ fn run_batches(
             "部分批次稍后再试一次 / Trying the batches that met a passing failure once more"
         );
         crate::pool::interruptible_sleep(control, SECOND_PASS_PAUSE)?;
-        let retried =
-            crate::pool::map_pool(second, workers, control, |(index, (image, mut chunk))| {
-                let (done, unfinished, _) =
-                    batches.send(image.as_deref(), &mut chunk, 0, false, true);
-                Ok((index, done, unfinished.as_ref().map(record)))
-            })?;
+        let retried = crate::pool::map_pool(second, workers, control, |(index, mut retry)| {
+            let (done, unfinished, _) = batches.send(
+                &retry.images,
+                &retry.slide_labels,
+                &mut retry.events,
+                0,
+                false,
+                true,
+            );
+            Ok((index, done, unfinished.as_ref().map(record)))
+        })?;
         for (index, done, cause) in retried {
             results[index].done = done;
             results[index].cause = cause;
@@ -797,13 +862,19 @@ fn run_batches(
     })
 }
 
+struct RetryBatch<'a> {
+    images: Vec<(usize, String)>,
+    slide_labels: Vec<(usize, usize)>,
+    events: Vec<&'a mut TranscriptEvent>,
+}
+
 /// What one batch of a step came to.
 struct BatchResult<'a> {
     done: usize,
     size: usize,
     cause: Option<Cause>,
     /// The batch, to try once more after the others.
-    again: Option<(Option<String>, Vec<&'a mut TranscriptEvent>)>,
+    again: Option<RetryBatch<'a>>,
 }
 
 /// Why a batch stayed unfinished, as the step records it.
@@ -825,43 +896,60 @@ const SECOND_PASS_PAUSE: Duration = if cfg!(test) {
 };
 
 /// 对已合并的 Section 做校对（在 merge 之后调用；配置已由调用方校验）。
-/// - 失败批次保留原文（校对失败不阻断转换），不拆分、不改发另一种请求
-/// - vision=true 时附对应截图（每批只读盘 + base64 一次）
+/// - 失败批次保留原文（校对失败不阻断转换）
+/// - vision=true 时附高清截图（每批最多 2 张，位于消息末尾）
 /// - 模型对纯语气词条目返回空 text → 该条被删除
-/// - 队列单元为 chunk：纯文本跨 Section 展平后每 BATCH 条一批；vision 按节分批
-///   （同一请求只能附一张截图）。worker 池抢占式取活，已确认响应由请求账本复用。
+/// - 队列单元由 `planner::plan_proofread_batches` 规划；worker 池抢占式取活，已确认响应由请求账本复用。
 pub fn polish_sections_report(
     sections: &mut [Section],
     frames_root: &Path,
     s: &LlmSettings,
     control: &crate::dispatch::TaskControl,
 ) -> Result<PolishReport> {
+    let all_visual: std::collections::BTreeSet<usize> = (0..sections.len()).collect();
+    polish_sections_with_context(
+        sections,
+        frames_root,
+        s,
+        "",
+        s.vision.then_some(&all_visual),
+        crate::provider::Capabilities::new(),
+        control,
+    )
+}
+
+/// 带全局前缀、按需视觉页码集合与会话能力缓存的校对入口。
+pub fn polish_sections_with_context(
+    sections: &mut [Section],
+    frames_root: &Path,
+    s: &LlmSettings,
+    shared_prefix: &str,
+    visual_sections: Option<&std::collections::BTreeSet<usize>>,
+    capabilities: crate::provider::Capabilities,
+    control: &crate::dispatch::TaskControl,
+) -> Result<PolishReport> {
     let attempted = sections.iter().map(|section| section.speech.len()).sum();
     if attempted == 0 {
         return Ok(PolishReport::default());
     }
-    let mut chunks = Vec::new();
-    if s.vision {
-        for section in sections
-            .iter_mut()
-            .filter(|section| !section.speech.is_empty())
-        {
-            let image = Some(frames_root.join(&section.image));
-            into_chunks(image, section.speech.iter_mut(), &mut chunks);
-        }
+    let empty_visual = std::collections::BTreeSet::new();
+    let active_visual = if s.vision {
+        visual_sections.unwrap_or(&empty_visual)
     } else {
-        let events = sections
-            .iter_mut()
-            .flat_map(|section| section.speech.iter_mut());
-        into_chunks(None, events, &mut chunks);
-    }
+        &empty_visual
+    };
+    let planned = crate::planner::plan_proofread_batches(sections, frames_root, active_visual);
+    let chunks = materialize_chunks(sections, planned);
     let report = run_batches(
         s,
         Purpose::Proofreading,
         chunks,
         attempted,
         control,
-        |items, image| build_chat_body(s, items, image),
+        capabilities,
+        |items, slide_labels, images| {
+            build_chat_body(s, shared_prefix, items, slide_labels, images)
+        },
         apply_polish,
     )?;
     for section in sections.iter_mut() {
@@ -877,51 +965,62 @@ pub fn polish_sections_report(
 /// Failed batches stay untranslated; the note is published either way.
 /// A paragraph that already carries a translation (a saved note being completed)
 /// is kept as it is and not sent: its receipt may be gone, and finished paid work
-/// must not go out again. Batches keep the boundaries they always had, so a batch
-/// with nothing translated is the same request as before.
+/// must not go out again.
 pub fn translate_sections_report(
     sections: &mut [Section],
     s: &LlmSettings,
     target: &str,
     control: &crate::dispatch::TaskControl,
 ) -> Result<PolishReport> {
-    let is_text = |event: &&mut TranscriptEvent| !event.text.trim().is_empty();
+    translate_sections_with_context(
+        sections,
+        s,
+        target,
+        "",
+        crate::provider::Capabilities::new(),
+        control,
+    )
+}
+
+/// 带全局前缀与会话能力缓存的翻译入口。
+pub fn translate_sections_with_context(
+    sections: &mut [Section],
+    s: &LlmSettings,
+    target: &str,
+    shared_prefix: &str,
+    capabilities: crate::provider::Capabilities,
+    control: &crate::dispatch::TaskControl,
+) -> Result<PolishReport> {
     let attempted = sections
-        .iter_mut()
-        .flat_map(|section| section.speech.iter_mut())
-        .filter(is_text)
+        .iter()
+        .flat_map(|section| section.speech.iter())
+        .filter(|event| !event.text.trim().is_empty())
         .count();
     if attempted == 0 {
         return Ok(PolishReport::default());
     }
-    let mut chunks = Vec::new();
-    let events = sections
-        .iter_mut()
-        .flat_map(|section| section.speech.iter_mut())
-        .filter(is_text);
-    into_chunks(None, events, &mut chunks);
-    // A batch translated in full is kept; one translated in part (an answer cut
-    // off at its output limit, or batches drawn differently by an older version)
-    // sends only its untranslated paragraphs.
-    let mut kept = 0;
-    let mut pending = Vec::new();
-    for (image, chunk) in chunks {
-        let (done, rest): (Vec<_>, Vec<_>) = chunk
-            .into_iter()
-            .partition(|event| event.translation.is_some());
-        kept += done.len();
-        if !rest.is_empty() {
-            pending.push((image, rest));
-        }
+    let kept = sections
+        .iter()
+        .flat_map(|section| section.speech.iter())
+        .filter(|event| !event.text.trim().is_empty() && event.translation.is_some())
+        .count();
+    if kept == attempted {
+        return Ok(PolishReport {
+            attempted,
+            succeeded: kept,
+            ..Default::default()
+        });
     }
-    let chunks = pending;
+    let planned = crate::planner::plan_translate_batches(sections);
+    let chunks = materialize_chunks(sections, planned);
     let mut report = run_batches(
         s,
         Purpose::Translation,
         chunks,
         attempted - kept,
         control,
-        |items, _| translation_body(s, target, items),
+        capabilities,
+        |items, _, _| translation_body(s, shared_prefix, target, items),
         |chunk, translated| {
             for (id, text) in translated {
                 if let Some(event) = chunk.get_mut(*id) {
@@ -936,29 +1035,29 @@ pub fn translate_sections_report(
     Ok(report)
 }
 
-/// The batch as the JSON the service gets.
-fn batch_payload(items: &[&str]) -> Result<String> {
-    let payload: Vec<serde_json::Value> = items
-        .iter()
-        .enumerate()
-        .map(|(i, t)| serde_json::json!({"id": i, "text": t}))
-        .collect();
-    Ok(serde_json::to_string(&payload)?)
-}
-
-fn translation_body(s: &LlmSettings, target: &str, items: &[&str]) -> Result<serde_json::Value> {
+fn translation_body(
+    s: &LlmSettings,
+    shared_prefix: &str,
+    target: &str,
+    items: &[&str],
+) -> Result<serde_json::Value> {
     // The instruction stays in English: it names the target for any service.
-    let system = format!(
-        "You translate lecture transcripts. Translate each item into {}. Keep the meaning, \
-         terminology and tone; do not summarize, add or omit content. Keep names, code and \
-         formulas as they are. Output a JSON object {{\"segments\":[{{\"id\":number,\"text\":translation}}]}} \
-         with exactly one entry per input id. {MATH_RULE}",
+    let task = format!(
+        "You translate lecture transcripts. Input lines use `id#hash|text`. Translate every line into {}. \
+         Keep the exact `id#hash|` prefix on every line, with one translated line per input line, in order. \
+         Keep meaning, terminology and tone; do not summarize, add or omit content. Keep names, code and \
+         formulas as they are. Output plain text only without code fences. {MATH_RULE}",
         crate::language::english_name(target)
     );
+    let system = if shared_prefix.trim().is_empty() {
+        task
+    } else {
+        format!("{shared_prefix}\n\n{task}")
+    };
     Ok(crate::provider::chat_body(
         s,
         &system,
-        serde_json::Value::String(batch_payload(items)?),
+        serde_json::Value::String(crate::hashline::format_lines(items, &[])),
         CHAT_MAX_TOKENS,
     ))
 }
@@ -1004,22 +1103,27 @@ fn unfinished_tail_formula(text: &str) -> Option<String> {
     unfinished.then(|| content.to_owned())
 }
 
-/// 读取本节校对截图的 base64；None = 截图不可用（已告警）。
-fn section_image_b64(path: &Path, warned: &std::sync::atomic::AtomicBool) -> Option<String> {
-    use base64::Engine as _;
-    match std::fs::read(path) {
-        Ok(bytes) => Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        Err(e) => {
-            warn_once(
-                warned,
-                &format!(
-                    "无法读取校对所需截图，已保留原文 / Required image could not be read; original text retained: {}: {e:#}",
-                    path.display()
-                ),
-            );
-            None
-        }
-    }
+/// 编码本批所需的高清校对截图（长边上限 1440px）；单张失败时告警并跳过。
+fn encode_slide_images(
+    images: &[(usize, std::path::PathBuf)],
+    warned: &std::sync::atomic::AtomicBool,
+) -> Vec<(usize, String)> {
+    images
+        .iter()
+        .filter_map(|(slide_number, path)| match crate::planner::encode_high_res_slide(path) {
+            Ok(b64) => Some((*slide_number, b64)),
+            Err(e) => {
+                warn_once(
+                    warned,
+                    &format!(
+                        "无法读取校对所需截图，已保留原文 / Required image could not be read; original text retained: {}: {e:#}",
+                        path.display()
+                    ),
+                );
+                None
+            }
+        })
+        .collect()
 }
 
 /// A cause short enough to record, long enough for its time range, the error
@@ -1033,14 +1137,7 @@ fn brief(msg: &str) -> String {
     s
 }
 
-/// 校对结果的 id 集恰好覆盖 0..expected（无缺失/重复/越界）。
-fn segment_ids_match(polished: &[(usize, String)], expected: usize) -> bool {
-    let ids: std::collections::HashSet<usize> = polished.iter().map(|(id, _)| *id).collect();
-    polished.len() == expected && ids.len() == expected && (0..expected).all(|id| ids.contains(&id))
-}
-
 /// 把 (id, 新文本) 应用到一批事件上；空字符串 = 删除该条（由调用方 retain）。
-/// 调用前 id 集已由请求账本校验为恰好覆盖本批（[`segment_ids_match`]）。
 fn apply_polish(chunk: &mut [&mut TranscriptEvent], polished: &[(usize, String)]) {
     for (id, new) in polished {
         let Some(ev) = chunk.get_mut(*id) else {
@@ -1065,15 +1162,17 @@ fn warn_once(warned: &std::sync::atomic::AtomicBool, msg: &str) {
 /// 构造 /chat/completions 请求体（独立出来便于单测覆盖视觉路径）。
 fn build_chat_body(
     s: &LlmSettings,
+    shared_prefix: &str,
     items: &[&str],
-    image_b64: Option<&str>,
+    slide_labels: &[(usize, usize)],
+    images: &[(usize, String)],
 ) -> Result<serde_json::Value> {
-    let system = PROOFREADING_RULE.system(effective_prompt(s), image_b64.is_some());
+    let system = PROOFREADING_RULE.system(shared_prefix, effective_prompt(s), !images.is_empty());
     let mut content = vec![serde_json::json!({
         "type": "text",
-        "text": batch_payload(items)?,
+        "text": crate::hashline::format_lines(items, slide_labels),
     })];
-    if let Some(b64) = image_b64 {
+    for (_, b64) in images {
         content.push(serde_json::json!({
             "type": "image_url",
             "image_url": {"url": format!("data:image/jpeg;base64,{b64}")},
@@ -1085,47 +1184,6 @@ fn build_chat_body(
         serde_json::Value::Array(content),
         CHAT_MAX_TOKENS,
     ))
-}
-
-/// The same proofreading request as earlier CLI versions sent it in another interface
-/// language: `body` with its system text in that language's wording.
-fn former_proofreading_bodies(s: &LlmSettings, body: &serde_json::Value) -> Vec<serde_json::Value> {
-    let prompt = effective_prompt(s);
-    let Some(vision) = [false, true]
-        .into_iter()
-        .find(|&vision| contains_string(body, &PROOFREADING_RULE.system(prompt, vision)))
-    else {
-        return Vec::new();
-    };
-    let current = PROOFREADING_RULE.system(prompt, vision);
-    FORMER_PROOFREADING_RULES
-        .iter()
-        .map(|rule| replace_string(body, &current, &rule.system(prompt, vision)))
-        .collect()
-}
-
-fn contains_string(value: &serde_json::Value, text: &str) -> bool {
-    match value {
-        serde_json::Value::String(value) => value == text,
-        serde_json::Value::Array(items) => items.iter().any(|item| contains_string(item, text)),
-        serde_json::Value::Object(map) => map.values().any(|item| contains_string(item, text)),
-        _ => false,
-    }
-}
-
-fn replace_string(value: &serde_json::Value, from: &str, to: &str) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(value) if value == from => to.into(),
-        serde_json::Value::Array(items) => items
-            .iter()
-            .map(|item| replace_string(item, from, to))
-            .collect(),
-        serde_json::Value::Object(map) => map
-            .iter()
-            .map(|(key, item)| (key.clone(), replace_string(item, from, to)))
-            .collect(),
-        other => other.clone(),
-    }
 }
 
 /// 从模型输出提取校对结果。约定契约为顶层对象 {"segments":[{"id":n,"text":"..."}]}
@@ -1268,6 +1326,7 @@ pub(crate) struct Chat<'a> {
     settings: &'a LlmSettings,
     purpose: Purpose,
     control: &'a crate::dispatch::TaskControl,
+    capabilities: crate::provider::Capabilities,
     policy: crate::pool::RetryPolicy,
     resend: crate::dispatch::Resend,
 }
@@ -1280,25 +1339,15 @@ pub(crate) struct Answer {
     pub replayed: bool,
 }
 
-/// A batch's answer as (id, text). A truncated answer holds the items it finished,
-/// which may be none; an answer that was not cut off holds every item.
+/// A batch's answer as validated `(index, text)` edits or translations.
 pub(crate) struct Segments {
     pub segments: Vec<(usize, String)>,
-    pub truncated: bool,
+    /// Indices in `0..items.len()` still needing follow-up requests (truncation,
+    /// hash mismatch, or missing translation lines).
+    pub unfinished: Vec<usize>,
+    /// Whether the answer hit the output limit with zero usable lines.
+    pub empty_truncated: bool,
     pub sent: bool,
-}
-
-/// The finished items of an answer cut off at its output limit: every complete
-/// `{"id":…,"text":…}` object for an input id, the first one for each id.
-fn salvage_segments(content: &str, expected: usize) -> Vec<(usize, String)> {
-    let found = parse_segments(content)
-        .or_else(|| lenient_scan(content))
-        .unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
-    found
-        .into_iter()
-        .filter(|(id, _)| *id < expected && seen.insert(*id))
-        .collect()
 }
 
 /// What the ledger knows a request by: `body`, what it asks, unless a service made
@@ -1328,19 +1377,40 @@ fn identity_for(
 }
 
 impl<'a> Chat<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         settings: &'a LlmSettings,
         purpose: Purpose,
         control: &'a crate::dispatch::TaskControl,
+    ) -> Self {
+        Self::with_capabilities(
+            settings,
+            purpose,
+            control,
+            crate::provider::Capabilities::new(),
+        )
+    }
+
+    pub(crate) fn with_capabilities(
+        settings: &'a LlmSettings,
+        purpose: Purpose,
+        control: &'a crate::dispatch::TaskControl,
+        capabilities: crate::provider::Capabilities,
     ) -> Self {
         Self {
             agent: stream_agent(FIRST_BYTE_TIMEOUT),
             settings,
             purpose,
             control,
+            capabilities,
             policy: retry_policy(settings),
             resend: resend_rule(settings),
         }
+    }
+
+    pub(crate) fn initial_delivery(&self, max_tokens: Option<u32>) -> crate::provider::Delivery {
+        self.capabilities
+            .initial_delivery(self.settings, max_tokens)
     }
 
     /// 发 chat/completions 请求并返回 message.content。`validate` 校验正文结构，在请求
@@ -1348,9 +1418,10 @@ impl<'a> Chat<'a> {
     /// 上限处截断：截断的回答可以只有部分内容。
     ///
     /// A service that refuses part of how the request is sent, and names it (a
-    /// 400/422 naming `response_format`, the thinking control, `stream_options` or
-    /// `stream`), gets the request once more without that part; the steps add up.
-    /// Any other rejection is final: an arbitrary 400 never changes the payload.
+    /// 400/422 naming the thinking control, `stream_options` or `stream`), gets
+    /// the request once more without that part; the downgraded capability is
+    /// remembered for the rest of the session. Any other rejection is final: an
+    /// arbitrary 400 never changes the payload.
     /// `full_budget` marks the larger ask after an answer ran out of room.
     pub(crate) fn send(
         &self,
@@ -1381,13 +1452,12 @@ impl<'a> Chat<'a> {
         validate: &dyn Fn(&str, bool) -> Result<()>,
     ) -> Result<Answer> {
         let s = self.settings;
-        let mut body = body.clone();
         let mut delivery = delivery;
         let mut reasoning_kept = false;
         let mut any_sent = false;
         let reply = loop {
-            let identity = identity_for(&body, delivery, reasoning_kept, full_budget);
-            let sent = crate::provider::sent_body(s, &body, delivery);
+            let identity = identity_for(body, delivery, reasoning_kept, full_budget);
+            let sent = crate::provider::sent_body(s, body, delivery);
             let error = match crate::pool::retry_with(self.control, policy, || {
                 self.once(&identity, &sent, description, validate)
             }) {
@@ -1398,17 +1468,11 @@ impl<'a> Chat<'a> {
             let failure = error.downcast_ref::<crate::dispatch::Failure>();
             let refused = failure.and_then(|f| f.refused_parameter.as_deref());
             let stream = |to| (delivery.stream != to).then_some(to);
-            if failure.is_some_and(|f| f.unsupported_response_format)
-                && crate::provider::has_structured_format(s, &body)
-            {
-                crate::provider::strip_structured_format(s, &mut body);
-                tracing::debug!("端点不支持 response_format，降级重试");
-            } else if refused == Some("reasoning")
-                && crate::provider::controls_reasoning(s, delivery)
-            {
-                delivery.no_reasoning = false;
+            if refused == Some("reasoning") && delivery.reasoning_effort.is_some() {
+                delivery.reasoning_effort = None;
+                self.capabilities.mark_reasoning_rejected();
                 reasoning_kept = true;
-                tracing::debug!("服务不接受关闭思考，改用默认设置重试");
+                tracing::debug!("服务不接受思考强度参数，改用默认设置重试");
             } else if let Some(plainer) = match refused {
                 _ if s.provider == LlmProvider::Codex => None,
                 Some("stream_options") => stream(crate::provider::Stream::Bare)
@@ -1417,6 +1481,7 @@ impl<'a> Chat<'a> {
                 _ => None,
             } {
                 delivery.stream = plainer;
+                self.capabilities.mark_stream(plainer);
                 tracing::debug!(stream = plainer.as_str(), "服务不接受流式参数，降级重试");
             } else {
                 return Err(error);
@@ -1486,13 +1551,7 @@ impl<'a> Chat<'a> {
                 resend: self.resend,
                 secrets: &secrets,
             },
-            || {
-                if self.purpose == Purpose::Proofreading {
-                    former_proofreading_bodies(s, identity)
-                } else {
-                    Vec::new()
-                }
-            },
+            Vec::new,
             || {
                 let mut request = self.agent.post(&url);
                 for (name, value) in &headers {
@@ -1537,15 +1596,12 @@ impl<'a> Chat<'a> {
         )
     }
 
-    /// A batch's reply as (id, text), asking for at most `max_tokens` (None: the
-    /// full budget). A complete reply has one entry per input item. A reply cut
-    /// off at its output limit with finished items is kept as it is, a definite
-    /// answer, and yields those items, so asking again for the rest never resends
-    /// what was answered; so is one that left some paragraphs out ([`reconcile`]),
-    /// which yields the paragraphs that are certainly their own. One cut off with
-    /// nothing finished (thinking or repetition used the budget) is a failure, so
-    /// it is never read back as an answer, and comes back as an empty truncated
-    /// reply for the caller to ask differently.
+    /// A batch's reply parsed with Hashline anchoring, asking for at most `max_tokens`
+    /// (None: the full budget). Proofreading returns sparse edits (or `NO_CHANGES`);
+    /// translation expects one line per input item. A reply cut off at its output limit
+    /// with usable lines keeps them and returns the remaining indices in `unfinished`;
+    /// one cut off with zero usable lines is recorded as `Repeats` and returned as
+    /// `empty_truncated` for full-budget / halving escalation.
     fn segments(
         &self,
         body: &serde_json::Value,
@@ -1565,45 +1621,65 @@ impl<'a> Chat<'a> {
             },
             ..self.policy
         };
-        let proofreading = self.purpose == Purpose::Proofreading;
-        let parsed = |content: &str| {
-            parse_segments(content).context(if proofreading {
-                tr!("服务返回的校对结构无效 / Invalid proofreading structure")
+        type ParsedBatch = (Vec<(usize, String)>, Vec<usize>);
+        let purpose = self.purpose;
+        let parse_reply = |content: &str, truncated: bool| -> Result<ParsedBatch> {
+            if purpose == Purpose::Proofreading {
+                match crate::hashline::parse_proofread(content, items, truncated) {
+                    None if truncated => Err(anyhow::Error::new(crate::dispatch::Repeats(
+                        output_limit_message().into(),
+                    ))),
+                    None => Err(anyhow::anyhow!(tr!(
+                        "服务返回的校对结构无效 / Invalid proofreading structure"
+                    ))),
+                    Some(crate::hashline::ProofreadReply::NoChanges) => {
+                        Ok((Vec::new(), Vec::new()))
+                    }
+                    Some(crate::hashline::ProofreadReply::Edits {
+                        valid,
+                        invalid_ids,
+                        truncated_from,
+                    }) => {
+                        let valid_set: std::collections::HashSet<usize> =
+                            valid.iter().map(|(id, _)| *id).collect();
+                        let mut unfinished: std::collections::BTreeSet<usize> =
+                            invalid_ids.into_iter().collect();
+                        if let Some(cut) = truncated_from {
+                            for id in cut..expected {
+                                if !valid_set.contains(&id) {
+                                    unfinished.insert(id);
+                                }
+                            }
+                        }
+                        Ok((valid, unfinished.into_iter().collect()))
+                    }
+                }
             } else {
-                tr!("服务返回的翻译结构无效 / Invalid translation structure")
-            })
+                match crate::hashline::parse_translation(content, items, truncated) {
+                    None if truncated => Err(anyhow::Error::new(crate::dispatch::Repeats(
+                        output_limit_message().into(),
+                    ))),
+                    None => Err(anyhow::anyhow!(tr!(
+                        "服务返回的翻译结构无效 / Invalid translation structure"
+                    ))),
+                    Some(reply) => {
+                        let valid_set: std::collections::HashSet<usize> =
+                            reply.valid.iter().map(|(id, _)| *id).collect();
+                        let unfinished: Vec<usize> =
+                            (0..expected).filter(|id| !valid_set.contains(id)).collect();
+                        Ok((reply.valid, unfinished))
+                    }
+                }
+            }
         };
-        let usable = |content: &str| -> Result<Reconciled> {
-            reconcile(parsed(content)?, items, self.purpose).context(if proofreading {
-                tr!(
-                    "校对结果与原文段落不对应，已保留原文 / Proofread segments do not match the input"
-                )
-            } else {
-                tr!("翻译结果与原文段落不对应 / Translated segments do not match the input")
-            })
-        };
-        let delivery = crate::provider::Delivery {
-            max_tokens,
-            no_reasoning: true,
-            ..Default::default()
-        };
+        let delivery = self.initial_delivery(max_tokens);
         let answer = self.send_with(
             &policy,
             body,
             description,
             delivery,
             max_tokens.is_none(),
-            &|content, truncated| {
-                if truncated {
-                    if salvage_segments(content, expected).is_empty() {
-                        return Err(anyhow::Error::new(crate::dispatch::Repeats(
-                            output_limit_message().into(),
-                        )));
-                    }
-                    return Ok(());
-                }
-                usable(content).map(drop)
-            },
+            &|content, truncated| parse_reply(content, truncated).map(drop),
         );
         let answer = match answer {
             Ok(answer) => answer,
@@ -1616,156 +1692,37 @@ impl<'a> Chat<'a> {
             {
                 return Ok(Segments {
                     segments: Vec::new(),
-                    truncated: true,
+                    unfinished: (0..expected).collect(),
+                    empty_truncated: true,
                     sent: error_was_sent(&error),
                 });
             }
             Err(error) => return Err(error),
         };
         let sent = !answer.replayed;
-        if answer.truncated {
-            return Ok(Segments {
-                segments: salvage_segments(&answer.content, expected),
-                truncated: true,
-                sent,
-            });
-        }
-        let reconciled = usable(&answer.content)?;
-        if !reconciled.complete {
+        let (segments, unfinished) = parse_reply(&answer.content, answer.truncated)?;
+        if !unfinished.is_empty() && !answer.truncated {
             tracing::info!(
-                answered = reconciled.segments.len(),
+                answered = expected.saturating_sub(unfinished.len()),
                 expected,
                 "AI 回答缺少部分段落 / The answer left some paragraphs out"
             );
         }
         Ok(Segments {
-            segments: reconciled.segments,
-            truncated: !reconciled.complete,
+            segments,
+            unfinished,
+            empty_truncated: false,
             sent,
         })
     }
 }
 
-/// An answer lined up with the paragraphs asked.
-#[derive(Debug, PartialEq)]
-struct Reconciled {
-    segments: Vec<(usize, String)>,
-    /// Every paragraph has its answer; otherwise the rest is to be asked again.
-    complete: bool,
-}
-
-/// How an answer that was not cut off lines up with the `items` asked, or None
-/// when nothing in it can be trusted.
-///
-/// One entry per id is complete. An answer numbered from 1 instead of 0, every id
-/// once, is the same answer. One that left some ids out (a model that drops a
-/// filler paragraph instead of returning it empty, or merges two paragraphs into
-/// one) may also have numbered the rest anew, so that an id carries the next
-/// paragraph's text: an id is no evidence there. A proofreading keeps only the
-/// paragraphs whose text is clearly their own — more like their own original
-/// than like either neighbor's, and, beside a missing one, no longer than their
-/// own and half of it, where a merge would have put its text — and the rest is
-/// asked again, an empty one too: it removes a filler paragraph only in a
-/// complete answer. A translation cannot be told apart from its original that way,
-/// and keeps nothing: the batch is asked again as it was. An id given twice
-/// counts as left out; an id past the batch means the numbering is off.
-fn reconcile(answer: Vec<(usize, String)>, items: &[&str], purpose: Purpose) -> Option<Reconciled> {
-    let expected = items.len();
-    if segment_ids_match(&answer, expected) {
-        return Some(Reconciled {
-            segments: answer,
-            complete: true,
-        });
-    }
-    let from_one: Vec<(usize, String)> = answer
-        .iter()
-        .filter_map(|(id, text)| Some((id.checked_sub(1)?, text.clone())))
-        .collect();
-    if from_one.len() == answer.len() && segment_ids_match(&from_one, expected) {
-        return Some(Reconciled {
-            segments: from_one,
-            complete: true,
-        });
-    }
-    if purpose != Purpose::Proofreading || answer.iter().any(|(id, _)| *id >= expected) {
-        return None;
-    }
-    let mut count = vec![0usize; expected];
-    for (id, _) in &answer {
-        count[*id] += 1;
-    }
-    let missing = |id: usize| count.get(id).is_some_and(|n| *n != 1);
-    let length = |id: usize| items.get(id).map_or(0, |text| text.chars().count());
-    let own = |id: usize, text: &str| {
-        let neighbors = [id.checked_sub(1), Some(id + 1)]
-            .into_iter()
-            .flatten()
-            .filter(|&neighbor| neighbor < expected);
-        let gap: usize = neighbors
-            .clone()
-            .filter(|&neighbor| missing(neighbor))
-            .map(length)
-            .sum();
-        // An empty text in an answer whose numbering is in doubt may belong to
-        // any paragraph: nothing is removed on its word. The paragraph is asked
-        // again, alone or with fewer, where its "" can be trusted.
-        if text.trim().is_empty() {
-            return false;
-        }
-        let likeness = resemblance(text, items[id]);
-        // Room for the punctuation a proofreading adds, not for half the
-        // missing paragraph.
-        (gap == 0 || text.chars().count() <= length(id) + (gap / 2).max(3))
-            && neighbors
-                .into_iter()
-                .all(|neighbor| likeness > resemblance(text, items[neighbor]))
-    };
-    let segments: Vec<(usize, String)> = answer
-        .into_iter()
-        .filter(|(id, text)| !missing(*id) && own(*id, text))
-        .collect();
-    (!segments.is_empty()).then_some(Reconciled {
-        segments,
-        complete: false,
-    })
-}
-
-/// How alike two texts are, from 0 to 1: the share of their pairs of adjacent
-/// characters they have in common (single characters for a text of one). A
-/// proofread paragraph stays far more like its own original than like another.
-fn resemblance(a: &str, b: &str) -> f64 {
-    fn pieces(text: &str) -> std::collections::HashMap<String, usize> {
-        let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
-        let mut out = std::collections::HashMap::new();
-        if chars.len() < 2 {
-            for c in &chars {
-                *out.entry(c.to_string()).or_insert(0) += 1;
-            }
-        } else {
-            for pair in chars.windows(2) {
-                *out.entry(pair.iter().collect::<String>()).or_insert(0) += 1;
-            }
-        }
-        out
-    }
-    let (a, b) = (pieces(a), pieces(b));
-    let size = |p: &std::collections::HashMap<String, usize>| p.values().sum::<usize>();
-    let total = size(&a) + size(&b);
-    if total == 0 {
-        return 0.;
-    }
-    let shared: usize = a
-        .iter()
-        .map(|(piece, n)| (*n).min(b.get(piece).copied().unwrap_or(0)))
-        .sum();
-    2. * shared as f64 / total as f64
-}
 fn output_limit_message() -> &'static str {
     tr!("这一段的结果超出了输出上限 / The answer for this paragraph exceeds the output limit")
 }
 
 /// 用户自定义校对指令；空白视为未设置，回落到内置提示词。
-/// 注意：输出格式约束（{"segments":[...]} 契约 / id 对应）由系统在构造
+/// 注意：输出格式约束（Hashline 行锚点契约）由系统在构造
 /// 请求体时自动追加，自定义 prompt 无法覆盖（见 build_chat_body）。
 fn effective_prompt(s: &LlmSettings) -> &str {
     s.prompt
@@ -1992,6 +1949,9 @@ pub fn print_status(cfg: &crate::settings::ConfigFile) {
     );
     println_tr!("  自动摘要 / Automatic summary: {}", state(s.summarize));
     println_tr!("  并发请求 / Concurrent requests: {}", s.concurrency);
+    if let Some(effort) = s.reasoning_effort {
+        println_tr!("  思考强度 / Reasoning effort: {}", effort);
+    }
     println_tr!(
         "  失败自动重试 / Automatic retries: {}",
         if s.auto_retry {
@@ -2232,16 +2192,25 @@ mod tests {
             summarize: false,
             translate: None,
             concurrency: 8,
+            reasoning_effort: None,
             auto_retry: true,
             retry_attempts: 4,
         }
     }
 
+    fn hashline_tag(id: usize, text: &str) -> String {
+        let normalized = crate::hashline::normalize_input(text);
+        format!("{id}#{}", crate::hashline::line_hash(&normalized))
+    }
+
     #[test]
     fn translation_keeps_originals_and_adds_each_translation() {
-        let content = serde_json::json!({"segments":[{"id":0,"text":"Today: compilers."},{"id":1,"text":"Next, parsing."}]});
-        let body = serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]})
-            .to_string();
+        let content = format!(
+            "{}|Today: compilers.\n{}|Next, parsing.",
+            hashline_tag(1, "今天讲编译原理。"),
+            hashline_tag(2, "接下来是语法分析。")
+        );
+        let body = serde_json::json!({"choices":[{"message":{"content":content}}]}).to_string();
         let (address, server) =
             crate::test_http::serve(vec![crate::test_http::json_response(&body)]);
         let server = std::thread::spawn(move || {
@@ -2275,7 +2244,7 @@ mod tests {
     }
 
     #[test]
-    fn polish_records_raw_text_and_mismatched_ids_are_rejected() {
+    fn polish_records_raw_text_for_changed_and_deleted_items() {
         let event = |text: &str| TranscriptEvent {
             start: 0.0,
             end: 1.0,
@@ -2286,14 +2255,10 @@ mod tests {
         let (mut a, mut b) = (event(tr!("今天讲编译原理")), event(tr!("啊")));
         let mut refs = vec![&mut a, &mut b];
         let polished = [(0, tr!("今天讲编译原理").into()), (1, String::new())];
-        assert!(segment_ids_match(&polished, refs.len()));
         apply_polish(&mut refs, &polished);
         assert_eq!(a.raw, None, "未改动的条目不记 raw");
         assert_eq!(b.text, "", "纯语气词被置空，随后由调用方删除");
         assert_eq!(b.raw.as_deref(), Some(tr!("啊")), "原文进 raw 溯源");
-        assert!(!segment_ids_match(&[(0, "x".into()), (1, "y".into())], 1));
-        assert!(!segment_ids_match(&[], 1));
-        assert!(!segment_ids_match(&[(0, "x".into()), (0, "y".into())], 2));
     }
 
     #[test]
@@ -2314,12 +2279,13 @@ mod tests {
     fn chat_body_text_vs_vision() {
         let s = test_settings();
         let items = ["hello"];
-        let text_only = build_chat_body(&s, &items, None).unwrap();
+        let text_only = build_chat_body(&s, "", &items, &[], &[]).unwrap();
         let user: &Vec<serde_json::Value> = text_only["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 1);
         assert_eq!(user[0]["type"], "text");
 
-        let vision = build_chat_body(&s, &items, Some("aGVsbG8=")).unwrap();
+        let images = vec![(1, "aGVsbG8=".to_owned())];
+        let vision = build_chat_body(&s, "课程概述", &items, &[(0, 1)], &images).unwrap();
         let user: &Vec<serde_json::Value> = vision["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 2, "带图时附 image_url 内容块");
         assert_eq!(user[1]["type"], "image_url");
@@ -2328,11 +2294,9 @@ mod tests {
             "data:image/jpeg;base64,aGVsbG8="
         );
         let sys = vision["messages"][0]["content"].as_str().unwrap();
-        assert!(sys.contains("课件截图"), "带图时系统提示说明截图用途");
-        assert!(
-            sys.contains("\"segments\""),
-            "系统提示与 response_format=json_object 同为 segments 对象契约"
-        );
+        assert!(sys.starts_with("课程概述"), "全局共享前缀位于 system 开头");
+        assert!(sys.contains("课件高清截图"), "带图时系统提示说明截图用途");
+        assert!(sys.contains("NO_CHANGES"), "系统提示声明 Hashline 稀疏协议");
     }
 
     #[test]
@@ -2375,63 +2339,13 @@ mod tests {
     }
 
     #[test]
-    fn batches_break_between_events_by_count_and_length_in_order() {
-        let long = "长".repeat(BATCH_CHARS + 10);
-        let mut events: Vec<TranscriptEvent> = (0..25)
-            .map(|i| speech(&format!("第{i}段")))
-            .chain([speech(&long), speech("尾")])
-            .collect();
-        let mut chunks = Vec::new();
-        into_chunks(None, events.iter_mut(), &mut chunks);
-        let sizes: Vec<usize> = chunks.iter().map(|(_, chunk)| chunk.len()).collect();
-        // 20 short events, the 5 after them, the oversized one alone, then the rest.
-        assert_eq!(sizes, [20, 5, 1, 1]);
-        let order: Vec<&str> = chunks
-            .iter()
-            .flat_map(|(_, chunk)| chunk.iter().map(|e| e.text.as_str()))
-            .collect();
-        let expected: Vec<String> = (0..25)
-            .map(|i| format!("第{i}段"))
-            .chain([long.clone(), "尾".into()])
-            .collect();
-        assert_eq!(order, expected, "nothing is lost, split or reordered");
-
-        // Characters close a batch before the event that would cross the limit.
-        let half = "半".repeat(BATCH_CHARS / 2);
-        let mut events = [speech(&half), speech(&half), speech("x")];
-        let mut chunks = Vec::new();
-        into_chunks(None, events.iter_mut(), &mut chunks);
-        let sizes: Vec<usize> = chunks.iter().map(|(_, chunk)| chunk.len()).collect();
-        assert_eq!(sizes, [2, 1]);
-        for (_, chunk) in &chunks {
-            let chars: usize = chunk.iter().map(|e| e.text.chars().count()).sum();
-            assert!(chars <= BATCH_CHARS);
-        }
-    }
-
-    #[test]
     fn the_output_budget_follows_the_batch() {
         assert_eq!(batch_max_tokens(&["短"]), MIN_BATCH_TOKENS);
-        let full = "字".repeat(BATCH_CHARS);
+        let full = "字".repeat(crate::planner::TARGET_BATCH_CHARS);
         let budget = batch_max_tokens(&[full.as_str()]);
-        assert!(budget > 2 * BATCH_CHARS as u32 && budget < CHAT_MAX_TOKENS / 2);
+        assert!(budget > 2 * crate::planner::TARGET_BATCH_CHARS as u32 && budget < CHAT_MAX_TOKENS);
         let huge = "字".repeat(20_000);
         assert_eq!(batch_max_tokens(&[huge.as_str()]), CHAT_MAX_TOKENS);
-    }
-
-    #[test]
-    fn a_truncated_answer_keeps_its_finished_items() {
-        // Cut off inside the third item: no closing `]}`.
-        let content = r#"{"segments":[{"id":0,"text":"甲 $\\frac{a}{b}$"},{"id":1,"text":"乙"},{"id":2,"text":"丙丙丙"#;
-        assert!(parse_segments(content).is_none() || parse_segments(content).unwrap().len() < 3);
-        assert_eq!(
-            salvage_segments(content, 3),
-            vec![(0, "甲 $\\frac{a}{b}$".into()), (1, "乙".into())]
-        );
-        // Out-of-range and repeated ids (a model repeating itself) are dropped.
-        let content = r#"{"segments":[{"id":0,"text":"a"},{"id":9,"text":"x"},{"id":0,"text":"again"},{"id":1,"text":"b"#;
-        assert_eq!(salvage_segments(content, 2), vec![(0, "a".into())]);
-        assert!(salvage_segments("{\"segm", 2).is_empty());
     }
 
     /// A loopback service: `answer(n, items)` replies to the n-th request (from 0),
@@ -2450,6 +2364,20 @@ mod tests {
 
     type Bodies = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
 
+    fn parse_hashline_request_items(text: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                let (head, body) = line.split_once('|')?;
+                let (id, hash) = head.split_once('#')?;
+                (!id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && hash.len() == 2
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| body.to_owned())
+            })
+            .collect()
+    }
+
     /// [`scripted_service`] whose `answer` sees the request body instead of its number.
     fn scripted_service_with_body(
         answer: impl Fn(&serde_json::Value, &[String]) -> String + Send + 'static,
@@ -2463,11 +2391,8 @@ mod tests {
             let items: Vec<String> = user
                 .as_str()
                 .or_else(|| user[0]["text"].as_str())
-                .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).ok())
-                .unwrap_or_default()
-                .iter()
-                .map(|item| item["text"].as_str().unwrap_or_default().to_owned())
-                .collect();
+                .map(parse_hashline_request_items)
+                .unwrap_or_default();
             let reply = answer(&body, &items);
             bodies.lock().unwrap().push(body);
             let _ = stream.write_all(reply.as_bytes());
@@ -2492,14 +2417,14 @@ mod tests {
         )
     }
 
-    /// Every item proofread as `<text>!`, ids `from..`.
+    /// Every item proofread as `<text>!`, in Hashline format.
     fn proofread(items: &[String]) -> String {
-        let segments: Vec<_> = items
+        items
             .iter()
             .enumerate()
-            .map(|(id, text)| serde_json::json!({"id": id, "text": format!("{text}!")}))
-            .collect();
-        serde_json::json!({ "segments": segments }).to_string()
+            .map(|(idx, text)| format!("{}|{text}!", hashline_tag(idx + 1, text)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn status(code: u16) -> String {
@@ -2611,11 +2536,8 @@ mod tests {
         let (url, bodies) = scripted_service(|index, items| match index {
             // Stops at its output limit inside the third item.
             0 => {
-                let finished = &proofread(&items[..2]);
-                let cut = format!(
-                    "{},{{\"id\":2,\"text\":\"半",
-                    finished.trim_end_matches("]}")
-                );
+                let finished = proofread(&items[..2]);
+                let cut = format!("{finished}\n{}|半", hashline_tag(3, &items[2]));
                 streamed(&cut, "length")
             }
             _ => streamed(&proofread(items), "stop"),
@@ -2646,7 +2568,7 @@ mod tests {
     fn a_cut_off_answer_with_nothing_finished_is_split() {
         let (url, bodies) = scripted_service(|_, items| {
             if items.len() > 1 {
-                streamed("{\"segments\":[{\"id\":0,\"text\":\"", "length")
+                streamed(&format!("{}|半", hashline_tag(1, &items[0])), "length")
             } else {
                 streamed(&proofread(items), "stop")
             }
@@ -2669,9 +2591,7 @@ mod tests {
             .iter()
             .map(|body| {
                 let text = body["messages"][1]["content"][0]["text"].as_str().unwrap();
-                serde_json::from_str::<Vec<serde_json::Value>>(text)
-                    .unwrap()
-                    .len()
+                parse_hashline_request_items(text).len()
             })
             .collect();
         assert_eq!(sizes, [3, 3, 1, 2, 1, 1]);
@@ -2894,20 +2814,12 @@ mod tests {
     }
 
     #[test]
-    fn refused_thinking_control_and_response_format_fall_back_in_turn() {
-        // Ollama refuses both `reasoning_effort` and `response_format`.
+    fn refused_thinking_control_falls_back_and_is_remembered() {
         let (url, bodies) = scripted_service_with_body(|body, items| {
-            if body.get("response_format").is_some() {
-                let error =
-                    r#"{"error":{"param":"response_format","code":"unsupported_parameter"}}"#;
-                format!(
-                    "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
-                    error.len()
-                )
-            } else if body.get("reasoning_effort").is_some() {
+            if body.get("reasoning_effort").is_some() {
                 refusal(
                     400,
-                    r#"{"error":{"message":"invalid reasoning value: \"none\""}}"#,
+                    r#"{"error":{"message":"invalid reasoning value: \"low\""}}"#,
                 )
             } else {
                 streamed(&proofread(items), "stop")
@@ -2916,6 +2828,7 @@ mod tests {
         let settings = LlmSettings {
             provider: LlmProvider::Ollama,
             api_key: String::new(),
+            reasoning_effort: Some(crate::llm_settings::ReasoningEffort::Low),
             ..polish_settings(url, 1)
         };
         let mut sections = one_section(&["一"]);
@@ -2924,11 +2837,10 @@ mod tests {
                 .unwrap();
         assert_eq!(report.succeeded, 1, "{:?}", report.note);
         let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 3);
-        assert!(bodies[1].get("response_format").is_none());
-        assert_eq!(bodies[1]["reasoning_effort"], "none");
-        assert!(bodies[2].get("reasoning_effort").is_none());
-        assert_eq!(bodies[2]["stream"], true, "streaming was never the problem");
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["reasoning_effort"], "low");
+        assert!(bodies[1].get("reasoning_effort").is_none());
+        assert_eq!(bodies[1]["stream"], true, "streaming was never the problem");
     }
 
     #[test]
@@ -3003,17 +2915,6 @@ mod tests {
         }]
     }
 
-    /// `items` proofread as `<text>!`, leaving out those `skip` names.
-    fn proofread_except(items: &[String], skip: impl Fn(&str) -> bool) -> String {
-        let segments: Vec<_> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, text)| !skip(text))
-            .map(|(id, text)| serde_json::json!({"id": id, "text": format!("{text}!")}))
-            .collect();
-        serde_json::json!({ "segments": segments }).to_string()
-    }
-
     fn sent_items(body: &serde_json::Value) -> String {
         body["messages"][1]["content"][0]["text"]
             .as_str()
@@ -3022,132 +2923,31 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_leaves_paragraphs_out_keeps_the_rest_and_asks_for_those() {
-        let items = [
-            "今天我们讲编译原理的基本概念",
-            "啊",
-            "词法分析把字符流变成记号流",
-            "语法分析根据文法构造语法树",
-            "语义分析检查类型和作用域规则",
-        ];
-        let answer = |pairs: &[(usize, &str)]| -> Vec<(usize, String)> {
-            pairs.iter().map(|(id, t)| (*id, (*t).to_owned())).collect()
-        };
-        let ids = |reconciled: Option<Reconciled>| -> Vec<usize> {
-            reconciled
-                .map(|r| r.segments.iter().map(|(id, _)| *id).collect())
-                .unwrap_or_default()
-        };
-        // A filler paragraph left out: the rest is clearly its own.
-        let dropped = reconcile(
-            answer(&[
-                (0, "今天我们讲编译原理的基本概念。"),
-                (2, "词法分析把字符流变成记号流。"),
-                (3, "语法分析根据文法构造语法树。"),
-                (4, "语义分析检查类型和作用域规则。"),
-            ]),
-            &items,
-            Purpose::Proofreading,
-        )
-        .unwrap();
-        assert!(!dropped.complete);
-        assert_eq!(dropped.segments.len(), 4);
-        // Two paragraphs merged into one: the merged one is asked again with the
-        // one it swallowed.
-        let merged = ids(reconcile(
-            answer(&[
-                (0, "今天我们讲编译原理的基本概念。"),
-                (1, ""),
-                (
-                    2,
-                    "词法分析把字符流变成记号流，语法分析根据文法构造语法树。",
-                ),
-                (4, "语义分析检查类型和作用域规则。"),
-            ]),
-            &items,
-            Purpose::Proofreading,
-        ));
-        assert_eq!(merged, [0, 4]);
-        // Paragraph 2 left out and the rest numbered anew: each id carries the
-        // next paragraph's text. Only what is clearly its own is kept.
-        let renumbered = ids(reconcile(
-            answer(&[
-                (0, "今天我们讲编译原理的基本概念。"),
-                (1, ""),
-                (2, "语法分析根据文法构造语法树。"),
-                (3, "语义分析检查类型和作用域规则。"),
-            ]),
-            &items,
-            Purpose::Proofreading,
-        ));
-        assert_eq!(renumbered, [0]);
-        // A merge that kept its length within the limit is still not its own:
-        // it is as much like the paragraph it swallowed.
-        let swallowed = ids(reconcile(
-            answer(&[
-                (0, "今天我们讲编译原理的基本概念。"),
-                (1, ""),
-                (2, "词法分析把字符流变成记号流"),
-                (3, "语法分析构造语法树，语义分析检查类型和作用域"),
-            ]),
-            &items,
-            Purpose::Proofreading,
-        ));
-        assert_eq!(swallowed, [0, 2]);
-        // A translation cannot be matched to its original: nothing is kept, and
-        // the batch is asked again as it was.
-        let translated = reconcile(
-            answer(&[
-                (0, "Today: compilers."),
-                (1, "Lexing makes tokens."),
-                (2, "Parsing builds a tree."),
-                (3, "Semantics checks types."),
-            ]),
-            &items,
-            Purpose::Translation,
-        );
-        assert!(translated.is_none());
-        // Numbered from one: the same complete answer.
-        let shifted = reconcile(
-            answer(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]),
-            &items,
-            Purpose::Proofreading,
-        )
-        .unwrap();
-        assert!(shifted.complete);
-        assert_eq!(shifted.segments[0], (0, "a".to_owned()));
-        // An id past the batch: nothing can be matched.
-        assert!(reconcile(answer(&[(0, "a"), (7, "b")]), &items, Purpose::Proofreading).is_none());
-        // An id given twice counts as left out.
-        let twice = ids(reconcile(
-            answer(&[
-                (0, "今天我们讲编译原理的基本概念。"),
-                (0, "今天我们讲编译原理。"),
-                (1, ""),
-                (2, "词法分析把字符流变成记号流。"),
-                (3, "语法分析根据文法构造语法树。"),
-                (4, "语义分析检查类型和作用域规则。"),
-            ]),
-            &items,
-            Purpose::Proofreading,
-        ));
-        assert_eq!(twice, [2, 3, 4]);
-        // A `null` text is no answer for its paragraph: it is asked again, and
-        // only an explicit "" removes a filler paragraph.
-        assert_eq!(
-            parse_segments(r#"{"segments":[{"id":0,"text":"a"},{"id":1,"text":null}]}"#),
-            Some(vec![(0, "a".to_owned())])
-        );
-    }
-
-    #[test]
-    fn a_paragraph_the_model_keeps_leaving_out_is_asked_alone_and_the_rest_finishes() {
+    fn a_paragraph_with_bad_hash_is_asked_alone_and_the_rest_finishes() {
         let (url, bodies) = scripted_service(|_, items| {
             if items.len() == 1 && items[0] == "嗯嗯嗯嗯" {
                 // Asked alone, the paragraph comes back empty, as the prompt asks.
-                streamed(r#"{"segments":[{"id":0,"text":""}]}"#, "stop")
+                streamed(&format!("{}|", hashline_tag(1, &items[0])), "stop")
             } else {
-                streamed(&proofread_except(items, |text| text == "嗯嗯嗯嗯"), "stop")
+                let reply = items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, text)| {
+                        if text == "嗯嗯嗯嗯" {
+                            // Deliberately mismatched hash triggers isolated follow-up for this line.
+                            let wrong = if crate::hashline::line_hash(text) == "00" {
+                                "ff"
+                            } else {
+                                "00"
+                            };
+                            format!("{}#{wrong}|", idx + 1)
+                        } else {
+                            format!("{}|{text}!", hashline_tag(idx + 1, text))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                streamed(&reply, "stop")
             }
         });
         let mut texts_in: Vec<String> = (0..20).map(|i| format!("第{i}段内容")).collect();
@@ -3166,8 +2966,6 @@ mod tests {
         assert_eq!(out.len(), 19, "the filler paragraph is removed");
         assert!(out.iter().all(|text| text.ends_with('!')), "{out:?}");
         let bodies = bodies.lock().unwrap();
-        // The batch, then the paragraph it left out alone: its neighbors kept
-        // their own length, so they were not merged with it.
         assert_eq!(bodies.len(), 2, "{bodies:?}");
         let second = sent_items(&bodies[1]);
         assert!(
@@ -3347,9 +3145,8 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 4);
     }
 
-    /// An answer that left a paragraph out and numbered the rest anew is not
-    /// read by its ids: the paragraphs after the gap are asked again, and no
-    /// paragraph ends up with another's text.
+    /// An answer that left a paragraph out and numbered the rest anew is rejected
+    /// by Hashline hash anchoring: no paragraph ends up with another's text.
     #[test]
     fn a_renumbered_answer_does_not_move_text_between_paragraphs() {
         let paragraphs = [
@@ -3360,22 +3157,23 @@ mod tests {
             "语义分析检查类型和作用域规则",
         ];
         let (url, bodies) = scripted_service(|_, items| {
-            // Leaves out the second paragraph and numbers the rest from where it was.
+            // Leaves out the second paragraph and numbers the rest from where it was,
+            // carrying each kept paragraph's own hash onto the shifted line id.
             let kept: Vec<_> = items
                 .iter()
                 .filter(|text| !text.contains("漏掉"))
                 .enumerate()
-                .map(|(id, text)| serde_json::json!({"id": id, "text": format!("{text}。")}))
+                .map(|(idx, text)| format!("{}|{text}。", hashline_tag(idx + 1, text)))
                 .collect();
             if kept.len() == items.len() {
                 streamed(&proofread(items), "stop")
             } else if kept.is_empty() {
                 streamed(
-                    r#"{"segments":[{"id":0,"text":"这一段被模型漏掉了。"}]}"#,
+                    &format!("{}|这一段被模型漏掉了。", hashline_tag(1, &items[0])),
                     "stop",
                 )
             } else {
-                streamed(&serde_json::json!({ "segments": kept }).to_string(), "stop")
+                streamed(&kept.join("\n"), "stop")
             }
         });
         let mut sections = one_section(&paragraphs);
@@ -3394,8 +3192,8 @@ mod tests {
         assert!(bodies.lock().unwrap().len() <= 6);
     }
 
-    /// A translation that left a paragraph out is asked again whole: nothing in
-    /// it can be matched to its original.
+    /// A translation that left a paragraph out and renumbered the rest is rejected
+    /// by hash mismatch and asked again whole.
     #[test]
     fn a_translation_that_left_a_paragraph_out_is_asked_again() {
         let (url, bodies) = scripted_service(|index, items| {
@@ -3404,16 +3202,16 @@ mod tests {
                     .iter()
                     .skip(1)
                     .enumerate()
-                    .map(|(id, text)| serde_json::json!({"id": id, "text": format!("EN {text}")}))
+                    .map(|(idx, text)| format!("{}|EN {text}", hashline_tag(idx + 1, text)))
                     .collect();
-                streamed(&serde_json::json!({ "segments": kept }).to_string(), "stop")
+                streamed(&kept.join("\n"), "stop")
             } else {
                 let all: Vec<_> = items
                     .iter()
                     .enumerate()
-                    .map(|(id, text)| serde_json::json!({"id": id, "text": format!("EN {text}")}))
+                    .map(|(idx, text)| format!("{}|EN {text}", hashline_tag(idx + 1, text)))
                     .collect();
-                streamed(&serde_json::json!({ "segments": all }).to_string(), "stop")
+                streamed(&all.join("\n"), "stop")
             }
         });
         let mut sections = one_section(&["一", "二", "三"]);
@@ -3486,11 +3284,12 @@ mod tests {
     fn work_read_back_marks_answer_as_replayed() {
         let dir = tempfile::tempdir().unwrap();
         let control = crate::dispatch::TaskControl::open(dir.path(), Default::default()).unwrap();
-        let (url, bodies) =
-            scripted_service(|_, _| streamed(r#"{"segments":[{"id":0,"text":"好"}]}"#, "stop"));
+        let (url, bodies) = scripted_service(|_, items| {
+            streamed(&format!("{}|好", hashline_tag(1, &items[0])), "stop")
+        });
         let settings = polish_settings(url, 1);
         let chat = Chat::new(&settings, Purpose::Proofreading, &control);
-        let body = build_chat_body(&settings, &["原文"], None).unwrap();
+        let body = build_chat_body(&settings, "", &["原文"], &[], &[]).unwrap();
         let first = chat
             .segments(&body, "seg", &["原文"], Some(256), false)
             .unwrap();
