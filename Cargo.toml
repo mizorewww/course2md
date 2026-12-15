@@ -46,15 +46,15 @@ which = "8.0.6"
 sys-locale = "0.3"
 # The desktop: Kit, Base and gpui-kit-material from crates.io. Members add the features
 # they use. The root's [patch] applies Material's optional engine patches to these.
-gpui-kit = { version = "0.13.0", features = ["gpui-fast"] }
-gpui-base = "0.13.0"
+gpui-kit = { version = "1.0.0", features = ["gpui-fast"] }
+gpui-base = "1.0.0"
 # Renovate moves this to each new gpui-kit-material release tag, and the automated port
 # (.github/upstream-port.md) moves every gpui-kit-material revision here to it.
 # gpui-kit-material release: material-v0.7.0
-gpui-kit-material = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84", default-features = false, features = ["serde", "gpui-fast"] }
-gpui-kit-material-color = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84", features = ["serde"] }
+gpui-kit-material = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223", default-features = false, features = ["serde", "gpui-fast"] }
+gpui-kit-material-color = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223", features = ["serde"] }
 # The release gpui-kit-material depends on.
-gpui-material-symbols = { version = "0.5", default-features = false }
+gpui-material-symbols = { version = "0.6", default-features = false }
 smol = "2"
 chrono = "0.4"
 uuid = "1"
@@ -73,7 +73,7 @@ subtitle-parse = { version = "0.1", features = ["serde"] }
 [profile.dev]
 debug = "line-tables-only"
 
-[profile.dev.package.gpui-pre]
+[profile.dev.package.gpui]
 opt-level = 3
 
 [profile.dev.package.gpui-fast]
@@ -86,15 +86,17 @@ strip = true
 # Only the workspace root's patches count, so the desktop's stack is pinned here.
 [patch.crates-io]
 # gpui-kit-material's optional Git patch set (its docs/ARCHITECTURE.md consumer patch
-# set, 0.6.0), which changes engine behavior only: spaces that overflow a wrapped row
-# hang instead of starting the next one, and a wheel over nested scroll containers (a
-# list inside a scrolling page) scrolls only the innermost one it moves, for the whole
-# gesture, instead of every container under the pointer. Each crate is the same version
-# crates.io has (Kit 0.13.0, whose manifest keeps WASM single-threaded by default,
-# gpui-fast 0.1.22 and gpui-pre 0.3.16); drop the set once both patches are released
-# upstream.
-gpui-kit = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84" }
-gpui-pre = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84" }
-gpui-pre-apple = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84" }
-gpui-pre-web = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84" }
-gpui-fast = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "2a32a5d62d70e68d5e6354d1c9c57c63234a6f84" }
+# set, 0.7.0), which changes engine behavior only: spaces that overflow a wrapped row
+# hang instead of starting the next one, a wheel over nested scroll containers (a list
+# inside a scrolling page) scrolls only the innermost one it moves, for the whole
+# gesture, instead of every container under the pointer, and on gpui-fast a view whose
+# subtree read a scroll offset is drawn from the last frame around a notified view
+# instead of being built again. Each crate is the same version crates.io has (Kit 1.0.0,
+# whose manifest keeps WASM single-threaded by default, gpui-fast 0.1.23 and official
+# gpui 0.3.0 with its Apple and Web platforms); drop the set once the patches are
+# released upstream.
+gpui-kit = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223" }
+gpui = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223" }
+gpui_platform_apple = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223" }
+gpui_platform_web = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223" }
+gpui-fast = { git = "https://github.com/mizorewww/gpui-kit-material", rev = "8c8f858c37d347209861c225febd68b4b0bef223" }
