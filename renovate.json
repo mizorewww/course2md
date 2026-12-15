@@ -46,8 +46,8 @@
         "gpui-material-symbols",
         "gpui-fast",
         "gpui-fast-*",
-        "gpui-pre",
-        "gpui-pre-*"
+        "gpui",
+        "gpui_platform_*"
       ],
       "enabled": false
     },
