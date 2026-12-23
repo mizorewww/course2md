@@ -403,6 +403,47 @@ impl Desktop {
         } else {
             ""
         });
+        let reasoning_label =
+            |effort: Option<course2md::llm_settings::ReasoningEffort>| match effort {
+                None => course2md::tr!("服务端默认"),
+                Some(course2md::llm_settings::ReasoningEffort::None) => course2md::tr!("关闭思考"),
+                Some(course2md::llm_settings::ReasoningEffort::Minimal) => course2md::tr!("极低"),
+                Some(course2md::llm_settings::ReasoningEffort::Low) => course2md::tr!("低"),
+                Some(course2md::llm_settings::ReasoningEffort::Medium) => course2md::tr!("中"),
+                Some(course2md::llm_settings::ReasoningEffort::High) => course2md::tr!("高"),
+            };
+        let reasoning_options = [
+            None,
+            Some(course2md::llm_settings::ReasoningEffort::None),
+            Some(course2md::llm_settings::ReasoningEffort::Minimal),
+            Some(course2md::llm_settings::ReasoningEffort::Low),
+            Some(course2md::llm_settings::ReasoningEffort::Medium),
+            Some(course2md::llm_settings::ReasoningEffort::High),
+        ];
+        let current_reasoning = value.ai.reasoning_effort;
+        let reasoning = ui::Field::menu(
+            "default-ai-reasoning-effort",
+            course2md::tr!("思考强度"),
+            reasoning_label(current_reasoning),
+            MaterialMenu::new("default-ai-reasoning-effort-items")
+                .width(MENU_WIDTH)
+                .items(ui::choice_items(
+                    reasoning_options
+                        .into_iter()
+                        .map(|effort| (effort, reasoning_label(effort))),
+                    &current_reasoning,
+                    cx.listener(
+                        |this, effort: &Option<course2md::llm_settings::ReasoningEffort>, _, cx| {
+                            let mut next = this.generation_edit_base();
+                            next.ai.reasoning_effort = *effort;
+                            this.commit_generation(next, cx);
+                        },
+                    ),
+                )),
+        )
+        .hint(course2md::tr!(
+            "若服务商不支持所选档位，请求时会自动退回服务端默认"
+        ));
         let mut fields = vec![
             Self::generation_switch(
                 "default-ai-proofread",
@@ -433,6 +474,7 @@ impl Desktop {
             })
             .disabled(!value.ai.enabled),
             translation,
+            reasoning,
             self.service_field(ServicePurpose::Ai, cx),
         ];
         // The rule only applies to proofreading, so it appears with it.
