@@ -541,7 +541,7 @@ fn request_body(config: &ServiceConfiguration, kind: TestKind) -> (String, Vec<u
         ),
     };
     let mut body = json!({
-        "model":config.model, "temperature":0, "max_tokens":512,
+        "model":config.model, "temperature":0,
         "messages":[{"role":"system","content":system},{"role":"user","content":user}]
     });
     if kind != TestKind::Speech {
