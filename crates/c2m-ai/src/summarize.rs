@@ -108,19 +108,17 @@ fn request_summary(
     description: &str,
 ) -> Result<(String, bool)> {
     let body = crate::provider::chat_body(s, &system_prompt(), user, llm::CHAT_MAX_TOKENS);
-    chat.send(
-        &body,
-        description,
-        crate::provider::Delivery::default(),
-        false,
-        &|content, _| {
-            anyhow::ensure!(
-                parse_summary(content).is_some(),
-                tr!("服务返回的摘要结构无效 / Invalid summary structure")
-            );
-            Ok(())
-        },
-    )
+    let delivery = crate::provider::Delivery {
+        reasoning_effort: s.reasoning_effort,
+        ..Default::default()
+    };
+    chat.send(&body, description, delivery, &|content, _| {
+        anyhow::ensure!(
+            parse_summary(content).is_some(),
+            tr!("服务返回的摘要结构无效 / Invalid summary structure")
+        );
+        Ok(())
+    })
     .map(|answer| (answer.content, !answer.replayed))
     .context(tr!("生成摘要请求失败 / Summary request failed"))
 }

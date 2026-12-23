@@ -9,6 +9,7 @@ use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 
 use crate::llm::{LlmProvider, LlmSettings};
+use crate::llm_settings::ReasoningEffort;
 
 /// Codex 登录态的 ChatGPT 后端（OAuth token 仅对此端点有效，非 api.openai.com）。
 pub const CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
@@ -64,9 +65,10 @@ pub(crate) fn is_sse(s: &LlmSettings) -> bool {
 /// How a request goes out, beside what it asks ([`chat_body`], the ledger identity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Delivery {
-    /// The output budget for this request; None keeps the body's own.
-    pub max_tokens: Option<u32>,
-    /// Ask the model not to think first, where the service has a way to say so.
+    /// Explicit reasoning effort requested for this call; None keeps the provider default
+    /// (or Ollama's default `none` when `no_reasoning` is set).
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Ask Ollama and Ollama Cloud not to think first when no explicit effort is set.
     pub no_reasoning: bool,
     /// How the answer is asked to arrive.
     pub stream: Stream,
@@ -101,13 +103,24 @@ impl Stream {
 /// service made it change, see `Chat::send`).
 pub(crate) fn sent_body(s: &LlmSettings, body: &Value, delivery: Delivery) -> Value {
     let mut sent = body.clone();
+    let effort = effective_reasoning_effort(s, delivery);
     // Codex is already a stream, and the ChatGPT backend takes no output limit here.
     if s.provider == LlmProvider::Codex {
+        if let (Some(effort), Some(object)) = (effort, sent.as_object_mut()) {
+            object.insert(
+                "reasoning".into(),
+                serde_json::json!({"effort": effort.as_str()}),
+            );
+        }
         return sent;
     }
     let Some(object) = sent.as_object_mut() else {
         return sent;
     };
+    // `chat_body` keeps the legacy `max_tokens` field only as the ledger identity
+    // so receipts saved by 2.0.1–3.0.3 match directly; omit it on the wire so
+    // reasoning models do not starve on a client-side output cap.
+    object.remove("max_tokens");
     if delivery.stream != Stream::Off {
         object.insert("stream".into(), Value::Bool(true));
     }
@@ -117,26 +130,37 @@ pub(crate) fn sent_body(s: &LlmSettings, body: &Value, delivery: Delivery) -> Va
             serde_json::json!({"include_usage": true}),
         );
     }
-    if let Some(max_tokens) = delivery.max_tokens {
-        object.insert("max_tokens".into(), max_tokens.into());
-    }
-    if controls_reasoning(s, delivery) {
-        object.insert("reasoning_effort".into(), "none".into());
+    if let Some(effort) = effort {
+        object.insert("reasoning_effort".into(), effort.as_str().into());
     }
     sent
 }
 
-/// Whether the sent body turns thinking off. Ollama, local or Ollama Cloud
-/// (`ollama.com`, often set up as an OpenAI-compatible service), reads
-/// `reasoning_effort: "none"` as think=false. Other services differ in what they
-/// accept, so they keep their default.
-pub(crate) fn controls_reasoning(s: &LlmSettings, delivery: Delivery) -> bool {
-    delivery.no_reasoning
+/// The reasoning effort sent on the wire. An explicit user setting applies to every
+/// provider. When unset, Ollama (local or `ollama.com`) keeps its default `none` when
+/// `no_reasoning` is set, and other services keep their own default.
+pub(crate) fn effective_reasoning_effort(
+    s: &LlmSettings,
+    delivery: Delivery,
+) -> Option<ReasoningEffort> {
+    if let Some(effort) = delivery.reasoning_effort {
+        return Some(effort);
+    }
+    if delivery.no_reasoning
         && match s.provider {
             LlmProvider::Ollama => true,
             LlmProvider::OpenAiCompatible => is_ollama_cloud(&s.base_url),
             LlmProvider::Codex => false,
         }
+    {
+        return Some(ReasoningEffort::None);
+    }
+    None
+}
+
+/// Whether the sent body sends a reasoning control parameter.
+pub(crate) fn controls_reasoning(s: &LlmSettings, delivery: Delivery) -> bool {
+    effective_reasoning_effort(s, delivery).is_some()
 }
 
 fn is_ollama_cloud(base_url: &str) -> bool {
@@ -218,6 +242,8 @@ fn chat_sse_to_chat_json(text: &str) -> Result<Value> {
 }
 
 /// 构造请求体（结构化输出契约在两种方言中各自表达）。
+/// `max_tokens` stays in the ledger identity body for 2.0.1–3.0.3 receipt compatibility
+/// and is stripped by [`sent_body`] before sending over the network.
 pub(crate) fn chat_body(
     s: &LlmSettings,
     system: &str,
@@ -262,9 +288,6 @@ pub(crate) fn test_body(s: &LlmSettings, user: Value) -> Value {
         }),
         _ => serde_json::json!({
             "model": s.model,
-            // 推理模型的 reasoning 会先吃掉 token 预算：8 个 token 会导致 content
-            // 为空（finish_reason=length）的假阴性；512 够推理余量也不贵
-            "max_tokens": 512,
             "messages": [{"role": "user", "content": user}],
         }),
     }
@@ -536,51 +559,66 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
     #[test]
     fn sent_bodies_stream_and_keep_what_is_asked() {
         let body = |s: &LlmSettings| chat_body(s, "系统", Value::String("输入".into()), 16384);
-        let delivery = Delivery {
-            max_tokens: Some(4096),
+        let default_batch = Delivery {
+            no_reasoning: true,
+            ..Default::default()
+        };
+        let explicit = Delivery {
+            reasoning_effort: Some(ReasoningEffort::Low),
             no_reasoning: true,
             ..Default::default()
         };
         let s = settings(LlmProvider::OpenAiCompatible);
-        let sent = sent_body(&s, &body(&s), delivery);
+        let sent = sent_body(&s, &body(&s), default_batch);
         assert_eq!(sent["stream"], true);
         assert_eq!(sent["stream_options"]["include_usage"], true);
-        assert_eq!(sent["max_tokens"], 4096);
+        assert!(sent.get("max_tokens").is_none());
         assert!(sent.get("reasoning_effort").is_none());
         assert_eq!(sent["messages"], body(&s)["messages"]);
+        let sent = sent_body(&s, &body(&s), explicit);
+        assert_eq!(sent["reasoning_effort"], "low");
 
         let s = settings(LlmProvider::Ollama);
-        let sent = sent_body(&s, &body(&s), delivery);
+        let sent = sent_body(&s, &body(&s), default_batch);
         assert_eq!(sent["reasoning_effort"], "none");
+        let sent = sent_body(&s, &body(&s), explicit);
+        assert_eq!(sent["reasoning_effort"], "low");
         let sent = sent_body(&s, &body(&s), Delivery::default());
         assert!(sent.get("reasoning_effort").is_none());
-        assert_eq!(sent["max_tokens"], 16384);
+        assert!(sent.get("max_tokens").is_none());
 
         let s = settings(LlmProvider::Codex);
-        assert_eq!(sent_body(&s, &body(&s), delivery), body(&s));
+        assert_eq!(sent_body(&s, &body(&s), default_batch), body(&s));
+        let sent = sent_body(&s, &body(&s), explicit);
+        assert_eq!(sent["reasoning"]["effort"], "low");
 
         // Ollama Cloud set up as an OpenAI-compatible service is Ollama too.
         let mut s = settings(LlmProvider::OpenAiCompatible);
         s.base_url = "https://ollama.com/v1".into();
         assert_eq!(
-            sent_body(&s, &body(&s), delivery)["reasoning_effort"],
+            sent_body(&s, &body(&s), default_batch)["reasoning_effort"],
             "none"
         );
+        assert_eq!(
+            sent_body(&s, &body(&s), explicit)["reasoning_effort"],
+            "low"
+        );
         s.base_url = "https://notollama.com/v1".into();
-        assert!(!controls_reasoning(&s, delivery));
+        assert!(!controls_reasoning(&s, default_batch));
+        assert!(controls_reasoning(&s, explicit));
 
         // A service that refused streaming options, then streaming.
         let s = settings(LlmProvider::OpenAiCompatible);
         let bare = Delivery {
             stream: Stream::Bare,
-            ..delivery
+            ..default_batch
         };
         let sent = sent_body(&s, &body(&s), bare);
         assert_eq!(sent["stream"], true);
         assert!(sent.get("stream_options").is_none());
         let off = Delivery {
             stream: Stream::Off,
-            ..delivery
+            ..default_batch
         };
         let sent = sent_body(&s, &body(&s), off);
         assert!(sent.get("stream").is_none() && sent.get("stream_options").is_none());
