@@ -101,6 +101,9 @@ fn resolve_llm(opts: &RunOpts, file: &settings::ConfigFile) -> llm::LlmSettings 
     if let Some(v) = &opts.llm_prompt {
         s.prompt = Some(v.clone());
     }
+    if let Some(v) = opts.llm_reasoning_effort {
+        s.reasoning_effort = Some(v);
+    }
     if opts.no_llm_hint {
         s.disable_hint = true;
     }
@@ -404,6 +407,10 @@ pub struct RunOpts {
     #[cfg_attr(feature = "clap", arg(long, conflicts_with = "llm_vision", help_heading = AI))]
     pub no_llm_vision: bool,
 
+    /// AI 校对思考强度（none、minimal、low、medium、high）/ AI reasoning effort (none, minimal, low, medium, high)
+    #[cfg_attr(feature = "clap", arg(long, value_parser = choice::<crate::llm_settings::ReasoningEffort>(no_help), help_heading = AI))]
+    pub llm_reasoning_effort: Option<crate::llm_settings::ReasoningEffort>,
+
     /// 隐藏完成后的 AI 校对提示 / Hide the optional AI proofreading tip
     #[cfg_attr(feature = "clap", arg(long, help_heading = AI))]
     pub no_llm_hint: bool,
@@ -572,6 +579,11 @@ pub fn print_effective(cfg: &settings::ConfigFile) -> Result<()> {
     println!("  {:<17}: {model}", "model");
     println!("  {:<17}: {}", "vision", cfg.llm.vision);
     println!("  {:<17}: {}", "concurrency", cfg.llm.concurrency);
+    println!(
+        "  {:<17}: {}",
+        "reasoning_effort",
+        cfg.llm.reasoning_effort.map_or("-", |e| e.as_str())
+    );
     println!("  {:<17}: {}", "auto_retry", cfg.llm.auto_retry);
     println!("  {:<17}: {}", "retry_attempts", cfg.llm.retry_attempts);
     println!("  {:<17}: {}", "summarize", cfg.llm.summarize);
