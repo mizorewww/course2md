@@ -7,27 +7,14 @@
 
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
 use crate::llm::{LlmProvider, LlmSettings};
+use crate::llm_settings::ReasoningEffort;
 
 /// Codex 登录态的 ChatGPT 后端（OAuth token 仅对此端点有效，非 api.openai.com）。
 pub const CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
-
-/// 该后端对 text.format=json_object 有前置检查：input 消息须含小写 "json"
-///（大小写敏感；instructions 中出现不算数）。校对的首个文本块是纯 segments
-/// JSON，不能污染，因此在末尾追加独立的约束块。
-fn ensure_json_marker(content: &mut Value) {
-    let Some(parts) = content.as_array_mut() else {
-        return;
-    };
-    let mentioned = parts
-        .iter()
-        .any(|p| p["text"].as_str().is_some_and(|t| t.contains("json")));
-    if !mentioned {
-        parts.push(serde_json::json!({"type": "input_text", "text": "（输出 json）"}));
-    }
-}
 
 /// 完整请求 URL。
 pub(crate) fn endpoint(s: &LlmSettings) -> String {
@@ -64,18 +51,66 @@ pub(crate) fn is_sse(s: &LlmSettings) -> bool {
 /// How a request goes out, beside what it asks ([`chat_body`], the ledger identity).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Delivery {
-    /// The output budget for this request; None keeps the body's own.
-    pub max_tokens: Option<u32>,
-    /// Ask the model not to think first, where the service has a way to say so.
-    pub no_reasoning: bool,
+    /// Explicit reasoning effort requested for this call; None omits the parameter.
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// How the answer is asked to arrive.
     pub stream: Stream,
+}
+
+/// Session-scoped capability cache shared across concurrent requests to one endpoint.
+/// Once a service rejects `reasoning_effort`, `stream_options`, or `stream`, subsequent
+/// batches inherit the downgraded delivery settings immediately instead of probing again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NegotiatedCapabilities {
+    pub stream: Stream,
+    pub reasoning_rejected: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Capabilities {
+    inner: Arc<Mutex<NegotiatedCapabilities>>,
+}
+
+impl Capabilities {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(&self) -> NegotiatedCapabilities {
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn mark_stream(&self, stream: Stream) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stream = match (guard.stream, stream) {
+            (Stream::Off, _) | (_, Stream::Off) => Stream::Off,
+            (Stream::Bare, _) | (_, Stream::Bare) => Stream::Bare,
+            (Stream::WithUsage, Stream::WithUsage) => Stream::WithUsage,
+        };
+    }
+
+    pub fn mark_reasoning_rejected(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reasoning_rejected = true;
+    }
+
+    pub(crate) fn initial_delivery(&self, s: &LlmSettings) -> Delivery {
+        let snap = self.snapshot();
+        Delivery {
+            reasoning_effort: if snap.reasoning_rejected {
+                None
+            } else {
+                s.reasoning_effort
+            },
+            stream: snap.stream,
+        }
+    }
 }
 
 /// How an answer is asked to arrive. Each step down is for a service that refused
 /// the one above it by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Stream {
+pub enum Stream {
     /// Streamed, with token usage at the end.
     #[default]
     WithUsage,
@@ -103,6 +138,12 @@ pub(crate) fn sent_body(s: &LlmSettings, body: &Value, delivery: Delivery) -> Va
     let mut sent = body.clone();
     // Codex is already a stream, and the ChatGPT backend takes no output limit here.
     if s.provider == LlmProvider::Codex {
+        if let (Some(effort), Some(object)) = (delivery.reasoning_effort, sent.as_object_mut()) {
+            object.insert(
+                "reasoning".into(),
+                serde_json::json!({"effort": effort.as_str()}),
+            );
+        }
         return sent;
     }
     let Some(object) = sent.as_object_mut() else {
@@ -117,33 +158,10 @@ pub(crate) fn sent_body(s: &LlmSettings, body: &Value, delivery: Delivery) -> Va
             serde_json::json!({"include_usage": true}),
         );
     }
-    if let Some(max_tokens) = delivery.max_tokens {
-        object.insert("max_tokens".into(), max_tokens.into());
-    }
-    if controls_reasoning(s, delivery) {
-        object.insert("reasoning_effort".into(), "none".into());
+    if let Some(effort) = delivery.reasoning_effort {
+        object.insert("reasoning_effort".into(), effort.as_str().into());
     }
     sent
-}
-
-/// Whether the sent body turns thinking off. Ollama, local or Ollama Cloud
-/// (`ollama.com`, often set up as an OpenAI-compatible service), reads
-/// `reasoning_effort: "none"` as think=false. Other services differ in what they
-/// accept, so they keep their default.
-pub(crate) fn controls_reasoning(s: &LlmSettings, delivery: Delivery) -> bool {
-    delivery.no_reasoning
-        && match s.provider {
-            LlmProvider::Ollama => true,
-            LlmProvider::OpenAiCompatible => is_ollama_cloud(&s.base_url),
-            LlmProvider::Codex => false,
-        }
-}
-
-fn is_ollama_cloud(base_url: &str) -> bool {
-    url::Url::parse(base_url.trim())
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| host == "ollama.com" || host.ends_with(".ollama.com"))
 }
 
 /// A streamed answer, read to its end, as the chat/completions JSON the rest reads.
@@ -217,32 +235,23 @@ fn chat_sse_to_chat_json(text: &str) -> Result<Value> {
     }))
 }
 
-/// 构造请求体（结构化输出契约在两种方言中各自表达）。
-pub(crate) fn chat_body(
-    s: &LlmSettings,
-    system: &str,
-    user: impl Into<Value>,
-    max_tokens: u32,
-) -> Value {
+/// 构造请求体（纯文本协议，不附带 response_format / text.format / max_tokens 约束）。
+pub(crate) fn chat_body(s: &LlmSettings, system: &str, user: impl Into<Value>) -> Value {
     match s.provider {
         LlmProvider::Codex => {
-            let mut content = codex_content(user.into());
-            ensure_json_marker(&mut content);
+            let content = codex_content(user.into());
             serde_json::json!({
                 "model": s.model,
                 "instructions": system,
                 "input": [{"type": "message", "role": "user", "content": content}],
                 "store": false,
                 "stream": true,
-                "text": {"format": {"type": "json_object"}},
             })
         }
         // Temperature is fixed at 0: proofreading and summaries require deterministic output.
         _ => serde_json::json!({
             "model": s.model,
             "temperature": 0.0,
-            "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user.into()},
@@ -262,9 +271,6 @@ pub(crate) fn test_body(s: &LlmSettings, user: Value) -> Value {
         }),
         _ => serde_json::json!({
             "model": s.model,
-            // 推理模型的 reasoning 会先吃掉 token 预算：8 个 token 会导致 content
-            // 为空（finish_reason=length）的假阴性；512 够推理余量也不贵
-            "max_tokens": 512,
             "messages": [{"role": "user", "content": user}],
         }),
     }
@@ -292,25 +298,6 @@ fn codex_content(user: Value) -> Value {
         other => vec![serde_json::json!({"type": "input_text", "text": other.to_string()})],
     };
     Value::Array(parts)
-}
-
-fn structured_format_key(s: &LlmSettings) -> &'static str {
-    match s.provider {
-        LlmProvider::Codex => "text",
-        _ => "response_format",
-    }
-}
-
-/// 端点是否声明了结构化输出约束（400/422 降级重试的前提）。
-pub(crate) fn has_structured_format(s: &LlmSettings, body: &Value) -> bool {
-    body.get(structured_format_key(s)).is_some()
-}
-
-/// 去掉结构化输出约束（端点明确不支持时降级重试一次）。
-pub(crate) fn strip_structured_format(s: &LlmSettings, body: &mut Value) {
-    if let Some(obj) = body.as_object_mut() {
-        obj.remove(structured_format_key(s));
-    }
 }
 
 /// Codex SSE 流聚合为 chat/completions 形状的 JSON，下游校验/提取逻辑不变。
@@ -414,39 +401,26 @@ mod tests {
                 serde_json::json!({"type": "text", "text": "输入"}),
                 serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,x"}}),
             ]),
-            100,
         );
         assert_eq!(body["instructions"], "系统指令");
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
-        assert_eq!(body["text"]["format"]["type"], "json_object");
-        // 首个文本块保持纯输入；json 约束块追加在末尾
+        assert!(body.get("text").is_none());
         assert_eq!(body["input"][0]["content"][0]["text"], "输入");
-        let last = body["input"][0]["content"].as_array().unwrap().len() - 1;
-        assert!(
-            body["input"][0]["content"][last]["text"]
-                .as_str()
-                .unwrap()
-                .contains("json")
-        );
-        assert!(has_structured_format(&s, &body));
-        let mut relaxed = body.clone();
-        strip_structured_format(&s, &mut relaxed);
-        assert!(!has_structured_format(&s, &relaxed));
+        assert_eq!(body["input"][0]["content"].as_array().unwrap().len(), 2);
     }
 
     #[test]
-    fn openai_body_requests_structured_output() {
+    fn openai_body_uses_plain_text_protocol() {
         let s = settings(LlmProvider::OpenAiCompatible);
         let body = chat_body(
             &s,
             "系统指令",
             Value::Array(vec![serde_json::json!({"type": "text", "text": "输入"})]),
-            100,
         );
-        assert_eq!(body["response_format"]["type"], "json_object");
+        assert!(body.get("response_format").is_none());
+        assert!(body.get("max_tokens").is_none());
         assert_eq!(body["messages"][1]["content"][0]["text"], "输入");
-        assert!(has_structured_format(&s, &body));
     }
 
     #[test]
@@ -535,39 +509,30 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
 
     #[test]
     fn sent_bodies_stream_and_keep_what_is_asked() {
-        let body = |s: &LlmSettings| chat_body(s, "系统", Value::String("输入".into()), 16384);
+        let body = |s: &LlmSettings| chat_body(s, "系统", Value::String("输入".into()));
         let delivery = Delivery {
-            max_tokens: Some(4096),
-            no_reasoning: true,
+            reasoning_effort: Some(ReasoningEffort::Low),
             ..Default::default()
         };
         let s = settings(LlmProvider::OpenAiCompatible);
         let sent = sent_body(&s, &body(&s), delivery);
         assert_eq!(sent["stream"], true);
         assert_eq!(sent["stream_options"]["include_usage"], true);
-        assert_eq!(sent["max_tokens"], 4096);
-        assert!(sent.get("reasoning_effort").is_none());
+        assert!(sent.get("max_tokens").is_none());
+        assert_eq!(sent["reasoning_effort"], "low");
         assert_eq!(sent["messages"], body(&s)["messages"]);
 
         let s = settings(LlmProvider::Ollama);
         let sent = sent_body(&s, &body(&s), delivery);
-        assert_eq!(sent["reasoning_effort"], "none");
+        assert_eq!(sent["reasoning_effort"], "low");
         let sent = sent_body(&s, &body(&s), Delivery::default());
         assert!(sent.get("reasoning_effort").is_none());
-        assert_eq!(sent["max_tokens"], 16384);
+        assert!(sent.get("max_tokens").is_none());
 
         let s = settings(LlmProvider::Codex);
-        assert_eq!(sent_body(&s, &body(&s), delivery), body(&s));
-
-        // Ollama Cloud set up as an OpenAI-compatible service is Ollama too.
-        let mut s = settings(LlmProvider::OpenAiCompatible);
-        s.base_url = "https://ollama.com/v1".into();
-        assert_eq!(
-            sent_body(&s, &body(&s), delivery)["reasoning_effort"],
-            "none"
-        );
-        s.base_url = "https://notollama.com/v1".into();
-        assert!(!controls_reasoning(&s, delivery));
+        let sent = sent_body(&s, &body(&s), delivery);
+        assert_eq!(sent["reasoning"]["effort"], "low");
+        assert_eq!(sent_body(&s, &body(&s), Delivery::default()), body(&s));
 
         // A service that refused streaming options, then streaming.
         let s = settings(LlmProvider::OpenAiCompatible);
@@ -584,5 +549,35 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
         };
         let sent = sent_body(&s, &body(&s), off);
         assert!(sent.get("stream").is_none() && sent.get("stream_options").is_none());
+    }
+
+    #[test]
+    fn capabilities_downgrade_persists_across_clones() {
+        let caps = Capabilities::new();
+        let peer = caps.clone();
+        let mut s = settings(LlmProvider::OpenAiCompatible);
+        s.reasoning_effort = Some(ReasoningEffort::Medium);
+
+        assert_eq!(
+            caps.initial_delivery(&s),
+            Delivery {
+                reasoning_effort: Some(ReasoningEffort::Medium),
+                stream: Stream::WithUsage,
+            }
+        );
+
+        peer.mark_stream(Stream::Bare);
+        peer.mark_reasoning_rejected();
+        assert_eq!(
+            caps.initial_delivery(&s),
+            Delivery {
+                reasoning_effort: None,
+                stream: Stream::Bare,
+            }
+        );
+
+        peer.mark_stream(Stream::Off);
+        peer.mark_stream(Stream::WithUsage);
+        assert_eq!(caps.snapshot().stream, Stream::Off);
     }
 }

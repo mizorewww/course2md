@@ -73,6 +73,8 @@ enabled = {llm.enabled}
 #vision = {llm.vision}
 # 并发请求数 / Concurrent requests
 #concurrency = {llm.concurrency}
+# 思考强度（none、minimal、low、medium、high）；留空则沿用服务端默认 / Reasoning effort (none, minimal, low, medium, high); leave unset for server default
+#reasoning_effort = "low"
 # 在笔记中加入 AI 摘要，需要 enabled = true / Add AI summaries; requires enabled = true
 #summarize = {llm.summarize}
 # 双语笔记的目标语言（zh-Hans、zh-Hant、en、ja、ko、fr、de、es）；已是该语言时不翻译

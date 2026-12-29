@@ -398,23 +398,28 @@ struct MockAi {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl MockAi {
-    /// Loses the response to the first request, then answers proofreading and
-    /// summary requests with the shared fixture samples.
+    /// Loses the response to the first proofreading request, then answers proofreading
+    /// and Pass 0 summary requests with the shared fixture samples.
     fn new() -> Self {
         let samples = common::fake_ai();
-        let proofread_marker = samples["markers"]["proofread"].as_str().unwrap().to_owned();
-        let proofread = samples["responses"]["proofread"].clone();
-        let summary = samples["responses"]["summary"].clone();
-        Self::respond_with(move |number, body| {
-            if number == 0 {
-                return None; // Request was received, but its response is lost.
-            }
+        let proofread_marker = samples["markers"]["hashline_proofread"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let dropped = AtomicBool::new(false);
+        Self::respond_with(move |_, body| {
             let is_polish = body["messages"][0]["content"]
                 .as_str()
                 .unwrap_or_default()
                 .contains(&proofread_marker);
-            let content = if is_polish { &proofread } else { &summary };
-            Some((200, chat_completion(content)))
+            if is_polish && !dropped.swap(true, Ordering::SeqCst) {
+                return None; // Proofreading request was received, but its response is lost.
+            }
+            if is_polish {
+                Some((200, batch_reply(body, false)))
+            } else {
+                Some((200, summary_response()))
+            }
         })
     }
     fn respond_with(
@@ -511,13 +516,17 @@ fn read_json_request(stream: &mut std::net::TcpStream) -> Result<serde_json::Val
     })
 }
 
-/// Wrap a JSON content sample the way a chat completion carries it.
-fn chat_completion(content: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({"choices":[{"message":{"content":content.to_string()}}]})
+/// Wrap a plain-text content sample the way a chat completion carries it.
+fn chat_text_completion(content: &str) -> serde_json::Value {
+    serde_json::json!({"choices":[{"message":{"content":content}}]})
 }
 
 fn summary_response() -> serde_json::Value {
-    chat_completion(&common::fake_ai()["responses"]["summary"])
+    chat_text_completion(
+        common::fake_ai()["responses"]["summary_markdown"]
+            .as_str()
+            .unwrap(),
+    )
 }
 
 #[test]
@@ -526,26 +535,12 @@ fn proofreading_images_and_custom_rules_match_the_requested_outputs() {
         return;
     }
     let markers = common::fake_ai()["markers"].clone();
-    let summary_marker = markers["summary"].as_str().unwrap().to_owned();
+    let brief_marker = markers["brief"].as_str().unwrap().to_owned();
     let mock = MockAi::respond_with(move |_, body| {
-        if body.to_string().contains(&summary_marker) {
+        if body.to_string().contains(&brief_marker) {
             return Some((200, summary_response()));
         }
-        // Echo the segments back as the proofread result.
-        let user = &body["messages"][1]["content"];
-        let text = user.as_str().map(str::to_owned).unwrap_or_else(|| {
-            user.as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        let segments: serde_json::Value = serde_json::from_str(&text).unwrap();
-        Some((
-            200,
-            chat_completion(&serde_json::json!({"segments": segments})),
-        ))
+        Some((200, batch_reply(body, false)))
     });
     let root = tempfile::tempdir().unwrap();
     let video = root.path().join("slides.mp4");
@@ -579,9 +574,9 @@ fn proofreading_images_and_custom_rules_match_the_requested_outputs() {
     assert!(!manifest.frames.is_empty());
     let bodies = mock.bodies.lock().unwrap();
     assert_eq!(bodies.len(), 2);
-    assert!(bodies[0].to_string().contains(rule));
-    assert!(bodies[0].to_string().contains("image_url"));
-    assert!(!bodies[1].to_string().contains("image_url"));
+    assert!(!bodies[0].to_string().contains("image_url"));
+    assert!(bodies[1].to_string().contains(rule));
+    assert!(bodies[1].to_string().contains("image_url"));
     assert!(bodies.iter().all(
         |body| body["model"] == "proofread-vision" && !body.to_string().contains("input_audio")
     ));
@@ -594,10 +589,10 @@ fn summary_only_reprocessing_retries_known_failure_once_without_repeating_source
     }
     let mock = MockAi::respond_with(|number, _| {
         if number == 0 {
-            // An explicit response_format rejection sanctions exactly one relaxed resend.
+            // An explicit stream_options rejection sanctions exactly one relaxed resend.
             Some((
                 422,
-                serde_json::json!({"error":{"param":"response_format","code":"unsupported_parameter","message":"Unsupported response_format; private-task-key"}}),
+                serde_json::json!({"error":{"param":"stream_options","code":"unsupported_parameter","message":"Unsupported stream_options; private-task-key"}}),
             ))
         } else if number < 3 {
             Some((
@@ -731,11 +726,11 @@ fn summary_only_reprocessing_retries_known_failure_once_without_repeating_source
             )
     );
     let bodies = mock.bodies.lock().unwrap();
-    // The single sanctioned resend drops response_format and changes nothing else.
-    assert!(bodies[0].get("response_format").is_some());
-    assert!(bodies[1].get("response_format").is_none());
+    // The single sanctioned resend drops stream_options and changes nothing else.
+    assert!(bodies[0].get("stream_options").is_some());
+    assert!(bodies[1].get("stream_options").is_none());
     let mut relaxed = bodies[0].clone();
-    relaxed.as_object_mut().unwrap().remove("response_format");
+    relaxed.as_object_mut().unwrap().remove("stream_options");
     assert_eq!(bodies[1], relaxed);
     // Later runs resend the full payload, byte-identical to the first request.
     assert_eq!(bodies[0], bodies[2]);
@@ -1009,8 +1004,8 @@ fn proofreading_resend_continues_unsent_summary_without_repeating_source_work() 
     );
     std::fs::remove_file(&source).unwrap();
     // In-place retry on the shared `work_dir` needs no `control.json` authorization:
-    // Proofreading retries on its existing receipt (`attempt == 2`), and Summary is
-    // regenerated for the newly proofread transcript text (`2 + 2 = 4` total calls).
+    // Pass 0 summary replays from its completed receipt, and Proofreading retries
+    // on its existing receipt (`attempt == 2`, `2 + 1 = 3` total calls).
     let mut retry = original.clone();
     retry.operation = course2md::execution::Operation::Reprocess {
         note_dir: base.clone(),
@@ -1021,7 +1016,7 @@ fn proofreading_resend_continues_unsent_summary_without_repeating_source_work() 
     let second = run(root.path(), &retry);
     let observed = events(&second);
     assert!(second.status.success(), "{observed:#?}");
-    assert_eq!(mock.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
     assert!(
         !observed
             .iter()
@@ -1035,7 +1030,7 @@ fn proofreading_resend_continues_unsent_summary_without_repeating_source_work() 
     );
     assert_eq!(updated.outcomes.summary.status, artifact::Status::Succeeded);
     let receipts = course2md::dispatch::receipts(&retry.work_dir).unwrap();
-    assert_eq!(receipts.len(), 3);
+    assert_eq!(receipts.len(), 2);
     let polish = receipts
         .iter()
         .find(|r| r.purpose == "proofreading")
@@ -1047,36 +1042,42 @@ fn proofreading_resend_continues_unsent_summary_without_repeating_source_work() 
             .iter()
             .filter(|r| r.purpose == "summary" && r.state == course2md::dispatch::State::Completed)
             .count(),
-        2
+        1
     );
 }
 
-/// Answers a proofreading or translation batch item for item, so the note keeps
-/// its text: proofreading echoes it, translation marks it.
+/// Answers a proofreading or translation batch item for item in Hashline format,
+/// so the note keeps its text: proofreading echoes it, translation marks it.
 fn batch_reply(body: &serde_json::Value, translated: bool) -> serde_json::Value {
     let user = &body["messages"][1]["content"];
     let payload = user.as_str().or_else(|| user[0]["text"].as_str()).unwrap();
-    let items: Vec<serde_json::Value> = serde_json::from_str(payload).unwrap();
-    let segments: Vec<_> = items
-        .iter()
-        .map(|item| {
-            let text = item["text"].as_str().unwrap();
-            let text = if translated {
-                format!("译：{text}")
+    let lines: Vec<String> = payload
+        .lines()
+        .filter_map(|line| {
+            let (head, text) = line.split_once('|')?;
+            let (id, hash) = head.split_once('#')?;
+            if id.is_empty()
+                || !id.bytes().all(|b| b.is_ascii_digit())
+                || hash.len() != 2
+                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some(if translated {
+                format!("{head}|译：{text}")
             } else {
-                text.to_owned()
-            };
-            serde_json::json!({"id": item["id"], "text": text})
+                format!("{head}|{text}")
+            })
         })
         .collect();
-    chat_completion(&serde_json::json!({ "segments": segments }))
+    chat_text_completion(&lines.join("\n"))
 }
 
 fn is_translation(body: &serde_json::Value) -> bool {
     body["messages"][0]["content"]
         .as_str()
         .unwrap_or_default()
-        .starts_with("You translate lecture transcripts")
+        .contains("You translate lecture transcripts")
 }
 
 /// A translation batch loses its response during generation: sibling batches and
@@ -1112,7 +1113,6 @@ fn translation_resend(missing_receipt: bool, lose_again: bool) {
     let counted = translations.clone();
     let lose_all = Arc::new(AtomicBool::new(false));
     let losing = lose_all.clone();
-    let summary = common::fake_ai()["responses"]["summary"].clone();
     let mock = MockAi::respond_with(move |_, body| {
         if losing.load(Ordering::SeqCst) {
             return None;
@@ -1130,7 +1130,7 @@ fn translation_resend(missing_receipt: bool, lose_again: bool) {
             if proofreading {
                 batch_reply(body, false)
             } else {
-                chat_completion(&summary)
+                summary_response()
             },
         ))
     });
@@ -1311,7 +1311,6 @@ fn retrying_several_failed_paid_batches_sends_each_once_and_finishes() {
 fn several_failed_batches(lost_kind: &'static str, lost: usize) {
     let losing = Arc::new(AtomicBool::new(true));
     let (losses, still_losing) = (Arc::new(AtomicUsize::new(0)), losing.clone());
-    let summary = common::fake_ai()["responses"]["summary"].clone();
     let mock = MockAi::respond_with(move |_, body| {
         let translation = is_translation(body);
         let proofreading = !translation && body["messages"][1]["content"].is_array();
@@ -1333,7 +1332,7 @@ fn several_failed_batches(lost_kind: &'static str, lost: usize) {
         Some((
             200,
             match kind {
-                "summary" => chat_completion(&summary),
+                "summary" => summary_response(),
                 _ => batch_reply(body, translation),
             },
         ))
@@ -1972,7 +1971,7 @@ const CLI_OPTIONS: [&str; 14] = [
 
 const TWO_CUES: &str = "1\n00:00:00,000 --> 00:00:01,000\n第一段原文。\n\n2\n00:00:02,000 --> 00:00:03,000\n第二段原文。\n";
 
-/// An AI service that answers proofreading item for item and holds the first summary
+/// An AI service that answers Pass 0 summary and holds the first proofreading
 /// request until the run that sent it is killed ([`interrupt_at_summary`]).
 fn holding_ai() -> (
     MockAi,
@@ -1980,9 +1979,11 @@ fn holding_ai() -> (
     std::sync::mpsc::Sender<()>,
 ) {
     let samples = common::fake_ai();
-    let marker = samples["markers"]["proofread"].as_str().unwrap().to_owned();
-    let summary = samples["responses"]["summary"].clone();
-    let (arrived, summary_arrived) = std::sync::mpsc::channel::<()>();
+    let marker = samples["markers"]["hashline_proofread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (arrived, polish_arrived) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(Some((arrived, released)));
     let ai = MockAi::respond_with(move |_, body| {
@@ -1990,7 +1991,7 @@ fn holding_ai() -> (
             .as_str()
             .unwrap_or_default()
             .contains(&marker);
-        if !polish && let Some((arrived, released)) = held.lock().unwrap().take() {
+        if polish && let Some((arrived, released)) = held.lock().unwrap().take() {
             arrived.send(()).unwrap();
             let _ = released.recv();
             return None;
@@ -1998,11 +1999,11 @@ fn holding_ai() -> (
         let reply = if polish {
             batch_reply(body, false)
         } else {
-            chat_completion(&summary)
+            summary_response()
         };
         Some((200, reply))
     });
-    (ai, summary_arrived, release)
+    (ai, polish_arrived, release)
 }
 
 /// Kills `run` while its summary request is in flight: proofreading was paid for and
@@ -2068,14 +2069,12 @@ fn assert_continued_without_paying_twice(output: &Output, ai: &MockAi, work: &Pa
         .find(|r| r.purpose == "proofreading")
         .unwrap();
     assert_eq!(polish.state, State::Completed);
-    assert_eq!(polish.attempt, 1);
+    assert_eq!(polish.attempt, 2);
     let summary = receipts
         .iter()
         .find(|r| r.purpose == "summary" && r.state == State::Completed)
         .expect("completed summary receipt");
-    if receipts.len() == 2 {
-        assert_eq!(summary.attempt, 2);
-    }
+    assert_eq!(summary.attempt, 1);
     assert_eq!(identity(work)["operation"]["kind"], "generate");
 }
 
@@ -2264,14 +2263,14 @@ fn a_task_from_before_the_command_line_ran_tasks_replays_completed_and_retries_u
     )
     .unwrap();
     // Simulate a legacy `"uncertain"` receipt saved on disk by an older release.
-    let summary = course2md::dispatch::receipts(&work)
+    let interrupted = course2md::dispatch::receipts(&work)
         .unwrap()
         .into_iter()
-        .find(|receipt| receipt.purpose == "summary")
+        .find(|receipt| receipt.purpose == "proofreading")
         .unwrap();
     let path = work
         .join("requests")
-        .join(format!("{}.json", summary.stable_id));
+        .join(format!("{}.json", interrupted.stable_id));
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     saved["state"] = "uncertain".into();
@@ -2342,13 +2341,14 @@ fn in_place_task_retries_and_fresh_mode_on_shared_work_dir() {
     assert_eq!(m2.outcomes.summary.status, artifact::Status::Succeeded);
 
     // 3. Repeated in-place Generate (Resume) with same task_id does NOT short-circuit on
-    // `published_by`, replays completed receipts (0 extra calls), and publishes cleanly
+    // `published_by`, warms the full-prefix proofreading receipt once (since Run 1 ran
+    // proofreading while Pass 0 had failed), then replays all receipts (0 extra calls)
     // across >4 publications (no MAX_KEPT_COPIES deadlock).
     for _ in 0..4 {
         let out = run(root.path(), &task);
         assert!(out.status.success(), "{:#?}", events(&out));
     }
-    assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 4);
 
     // Seed verified media.mp4 + media.sha256 in work_dir, then run Fresh mode:
     // receipts are cleared so AI runs fresh (+2 calls), while verified media.mp4 stays!
@@ -2361,7 +2361,7 @@ fn in_place_task_retries_and_fresh_mode_on_shared_work_dir() {
     fresh.run_mode = course2md::execution::RunMode::Fresh;
     let out_fresh = run(root.path(), &fresh);
     assert!(out_fresh.status.success(), "{:#?}", events(&out_fresh));
-    assert_eq!(mock.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 6);
     assert!(media.is_file());
     assert_eq!(
         std::fs::read_to_string(task.work_dir.join("media.sha256"))

@@ -1,7 +1,10 @@
 //! AI services: proofreading, translation, summaries and their logins.
 
+pub mod brief;
+pub mod hashline;
 pub mod llm;
 pub mod login;
+pub mod planner;
 pub mod provider;
 pub mod summarize;
 
