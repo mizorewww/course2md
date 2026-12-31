@@ -69,6 +69,47 @@ impl ProofreadingRule {
     }
 }
 
+/// What the language of the transcript adds to a system prompt. The prompts are written
+/// in Chinese, and a model may slide into it with a video in another language. A
+/// Chinese transcript, or one whose language is not clear, needs no note, so those
+/// requests are the same as before there was one.
+#[derive(Clone, Copy)]
+pub(crate) struct LanguageNote(fn(&str) -> String);
+
+impl LanguageNote {
+    pub(crate) const PROOFREADING: Self = Self(|language| {
+        format!(
+            " 这份逐字稿的主要语言是 {language}：按该语言的书写习惯校对，不要译成其他语言；夹杂的其他语言保持原样。"
+        )
+    });
+    pub(crate) const SUMMARY: Self = Self(|language| {
+        format!(
+            " 视频的主要语言是 {language}：tldr、key_points 和 outline 的文字全部用该语言书写。"
+        )
+    });
+
+    /// `system` for a transcript in `language`, a code [`crate::language::detect`] gives.
+    pub(crate) fn add(self, system: &str, language: Option<&str>) -> String {
+        match language.filter(|code| !matches!(*code, "zh" | "zh-Hans")) {
+            Some(code) => format!("{system}{}", (self.0)(crate::language::english_name(code))),
+            None => system.to_owned(),
+        }
+    }
+
+    /// `body` as a version without notes sent it, when it has `system` with one.
+    pub(crate) fn remove(
+        self,
+        body: &serde_json::Value,
+        system: &str,
+    ) -> Option<serde_json::Value> {
+        crate::language::TARGETS
+            .iter()
+            .map(|(code, _)| self.add(system, Some(code)))
+            .find(|noted| noted != system && contains_string(body, noted))
+            .map(|noted| replace_string(body, &noted, system))
+    }
+}
+
 /// The connection test's question; see [`PROOFREADING_RULE`].
 const TEST_QUESTION: &str = "只回复两个字符：ok";
 
@@ -121,8 +162,12 @@ pub fn endpoint(base_url: &str) -> String {
     crate::config::append_endpoint_suffix(base_url.trim(), "/chat/completions")
 }
 
-/// 校验配置可直接使用。
+/// 校验配置可直接使用（含备用服务）。
 pub fn validate(s: &LlmSettings) -> Result<()> {
+    s.services().iter().try_for_each(validate_service)
+}
+
+fn validate_service(s: &LlmSettings) -> Result<()> {
     if s.provider != LlmProvider::Codex && s.base_url.trim().is_empty() {
         bail!(tr!(
             "未设置 AI 服务地址 / AI service URL is not set. Run: course2md llm setup"
@@ -334,7 +379,7 @@ fn into_chunks<'a>(
 
 /// One AI step's batch requests and what each answer does to its events.
 struct Batches<'s, B, A> {
-    chat: Chat<'s>,
+    services: Services<'s>,
     purpose: Purpose,
     body_for: B,
     apply: A,
@@ -396,7 +441,7 @@ fn refused(failure: &crate::dispatch::Failure) -> bool {
 
 impl<B, A> Batches<'_, B, A>
 where
-    B: Fn(&[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
+    B: Fn(&LlmSettings, &[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
     A: Fn(&mut [&mut TranscriptEvent], &[(usize, String)]) + Sync,
 {
     /// Sends `events` as one request and applies the answer. An answer cut off at
@@ -447,10 +492,13 @@ where
         };
         let items: Vec<&str> = events.iter().map(|e| e.text.as_str()).collect();
         let budget = (!full_budget).then(|| batch_max_tokens(&items));
-        let answer = (self.body_for)(&items, image).and_then(|body| {
-            self.chat
-                .segments(&body, &description, &items, budget, part)
-        });
+        let answer = self.services.ask(
+            |chat| {
+                let body = (self.body_for)(chat.settings, &items, image)?;
+                chat.segments(&body, &description, &items, budget, part)
+            },
+            |answer| !answer.segments.is_empty(),
+        );
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) if !part => {
@@ -492,11 +540,11 @@ where
             return (done, None, sent);
         }
         if done > 0 {
-            let (more, error, more_sent) = self.send(image, &mut rest, splits, false, part);
+            let (more, error, more_sent) =
+                self.send_remaining(image, &mut rest, splits, false, part);
             return (done + more, error, sent || more_sent);
         }
-        // Codex takes no output limit from here: its full budget is the same request.
-        let budgeted = self.chat.settings.provider != LlmProvider::Codex;
+        let budgeted = answer.budgeted;
         match after_empty_answer(rest.len(), splits, full_budget, budgeted) {
             EmptyAnswer::FullBudget => {
                 let (more, error, more_sent) = self.send(image, &mut rest, splits, true, part);
@@ -513,16 +561,41 @@ where
                 let middle = rest.len() / 2;
                 let (left, right) = rest.split_at_mut(middle);
                 // The full budget did not do for the whole; the halves start with it.
-                let (left_done, left_error, left_sent) =
-                    self.send(image, left, splits + 1, budgeted, part);
-                let (right_done, right_error, right_sent) =
-                    self.send(image, right, splits + 1, budgeted, part);
+                let mut left_result = self.send(image, left, splits + 1, budgeted, part);
+                let mut right_result = self.send(image, right, splits + 1, budgeted, part);
+                if right_result.0 > 0 && only_repeats(&left_result) {
+                    left_result = self.send(image, left, splits + 1, budgeted, part);
+                }
+                if left_result.0 > 0 && only_repeats(&right_result) {
+                    right_result = self.send(image, right, splits + 1, budgeted, part);
+                }
+                let (left_done, left_error, left_sent) = left_result;
+                let (right_done, right_error, right_sent) = right_result;
                 (
                     left_done + right_done,
                     left_error.or(right_error),
                     sent || left_sent || right_sent,
                 )
             }
+        }
+    }
+
+    /// [`Self::send`] for a part whose other part is finished. When all there was for it
+    /// are answers an earlier run saved, none of which finished anything, it is asked
+    /// for anew; a whole batch in that state is, by [`run_batches`].
+    fn send_remaining(
+        &self,
+        image: Option<&str>,
+        events: &mut [&mut TranscriptEvent],
+        splits: u32,
+        full_budget: bool,
+        part: bool,
+    ) -> (usize, Option<Unfinished>, bool) {
+        let result = self.send(image, events, splits, full_budget, part);
+        if only_repeats(&result) {
+            self.send(image, events, splits, full_budget, part)
+        } else {
+            result
         }
     }
 
@@ -611,6 +684,15 @@ where
     }
 }
 
+/// Whether all a part came to are answers saved by an earlier run that finished nothing.
+fn only_repeats((done, unfinished, sent): &(usize, Option<Unfinished>, bool)) -> bool {
+    *done == 0
+        && !sent
+        && unfinished
+            .as_ref()
+            .is_some_and(|unfinished| unfinished.error.is::<crate::dispatch::Repeats>())
+}
+
 /// Whether `error` came from a request that actually went over the network now.
 pub(crate) fn error_was_sent(error: &anyhow::Error) -> bool {
     error
@@ -664,7 +746,7 @@ fn run_batches(
     chunks: Vec<Chunk<'_>>,
     attempted: usize,
     control: &crate::dispatch::TaskControl,
-    body_for: impl Fn(&[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
+    body_for: impl Fn(&LlmSettings, &[&str], Option<&str>) -> Result<serde_json::Value> + Sync,
     apply: impl Fn(&mut [&mut TranscriptEvent], &[(usize, String)]) + Sync,
 ) -> Result<PolishReport> {
     let label = if purpose == Purpose::Proofreading {
@@ -682,8 +764,9 @@ fn run_batches(
     let workers = s.concurrency.clamp(1, MAX_CONCURRENCY);
     crate::progress::workers(purpose.usage_stage(), workers.min(chunks.len()));
     pb.set_position(0);
+    let settings = s.services();
     let batches = Batches {
-        chat: Chat::new(s, purpose, control),
+        services: Services::new(&settings, purpose, control),
         purpose,
         body_for,
         apply,
@@ -719,20 +802,11 @@ fn run_batches(
             let image = image_path
                 .as_deref()
                 .and_then(|path| section_image_b64(path, &batches.warned));
-            let (mut done, mut unfinished, mut sent) =
-                batches.send(image.as_deref(), &mut chunk, 0, false, false);
             // If an earlier run saved `repeats` receipts without any completed
-            // full-budget/split escalation, the first pass probed the saved tree
-            // (`!sent`); ask cleanly now.
-            if done == 0
-                && !sent
-                && unfinished
-                    .as_ref()
-                    .is_some_and(|u| u.error.is::<crate::dispatch::Repeats>())
-            {
-                (done, unfinished, sent) =
-                    batches.send(image.as_deref(), &mut chunk, 0, false, false);
-            }
+            // full-budget/split escalation, the first pass probes the saved tree;
+            // then it asks cleanly.
+            let (done, unfinished, sent) =
+                batches.send_remaining(image.as_deref(), &mut chunk, 0, false, false);
             if sent {
                 pb.advance(1);
             } else {
@@ -840,6 +914,12 @@ pub fn polish_sections_report(
     if attempted == 0 {
         return Ok(PolishReport::default());
     }
+    let language = crate::language::detect_spoken(
+        sections
+            .iter()
+            .flat_map(|section| &section.speech)
+            .map(|event| event.text.as_str()),
+    );
     let mut chunks = Vec::new();
     if s.vision {
         for section in sections
@@ -861,7 +941,7 @@ pub fn polish_sections_report(
         chunks,
         attempted,
         control,
-        |items, image| build_chat_body(s, items, image),
+        |s, items, image| build_chat_body(s, language, items, image.filter(|_| s.vision)),
         apply_polish,
     )?;
     for section in sections.iter_mut() {
@@ -921,7 +1001,7 @@ pub fn translate_sections_report(
         chunks,
         attempted - kept,
         control,
-        |items, _| translation_body(s, target, items),
+        |s, items, _| translation_body(s, target, items),
         |chunk, translated| {
             for (id, text) in translated {
                 if let Some(event) = chunk.get_mut(*id) {
@@ -1065,10 +1145,12 @@ fn warn_once(warned: &std::sync::atomic::AtomicBool, msg: &str) {
 /// 构造 /chat/completions 请求体（独立出来便于单测覆盖视觉路径）。
 fn build_chat_body(
     s: &LlmSettings,
+    language: Option<&str>,
     items: &[&str],
     image_b64: Option<&str>,
 ) -> Result<serde_json::Value> {
     let system = PROOFREADING_RULE.system(effective_prompt(s), image_b64.is_some());
+    let system = LanguageNote::PROOFREADING.add(&system, language);
     let mut content = vec![serde_json::json!({
         "type": "text",
         "text": batch_payload(items)?,
@@ -1087,21 +1169,30 @@ fn build_chat_body(
     ))
 }
 
-/// The same proofreading request as earlier CLI versions sent it in another interface
-/// language: `body` with its system text in that language's wording.
+/// The same proofreading request as earlier versions sent it: without the note about
+/// the transcript's language, and as CLI versions up to 2.0.1 worded the system text
+/// in another interface language.
 fn former_proofreading_bodies(s: &LlmSettings, body: &serde_json::Value) -> Vec<serde_json::Value> {
     let prompt = effective_prompt(s);
-    let Some(vision) = [false, true]
-        .into_iter()
-        .find(|&vision| contains_string(body, &PROOFREADING_RULE.system(prompt, vision)))
-    else {
-        return Vec::new();
-    };
-    let current = PROOFREADING_RULE.system(prompt, vision);
-    FORMER_PROOFREADING_RULES
-        .iter()
-        .map(|rule| replace_string(body, &current, &rule.system(prompt, vision)))
-        .collect()
+    for vision in [false, true] {
+        let current = PROOFREADING_RULE.system(prompt, vision);
+        let plain = LanguageNote::PROOFREADING.remove(body, &current);
+        let plain = match &plain {
+            Some(plain) => plain,
+            None if contains_string(body, &current) => body,
+            None => continue,
+        };
+        return (plain != body)
+            .then(|| plain.clone())
+            .into_iter()
+            .chain(
+                FORMER_PROOFREADING_RULES
+                    .iter()
+                    .map(|rule| replace_string(plain, &current, &rule.system(prompt, vision))),
+            )
+            .collect();
+    }
+    Vec::new()
 }
 
 fn contains_string(value: &serde_json::Value, text: &str) -> bool {
@@ -1263,13 +1354,144 @@ fn lenient_scan(s: &str) -> Option<Vec<(usize, String)>> {
 }
 
 /// One AI step's requests: the service, its connection pool and the ledger.
+#[derive(Clone)]
 pub(crate) struct Chat<'a> {
     agent: ureq::Agent,
-    settings: &'a LlmSettings,
+    pub(crate) settings: &'a LlmSettings,
     purpose: Purpose,
     control: &'a crate::dispatch::TaskControl,
     policy: crate::pool::RetryPolicy,
     resend: crate::dispatch::Resend,
+    /// Which of the task's services it is ([`crate::dispatch::RequestSpec::backup`]).
+    backup: usize,
+    replay_only: bool,
+}
+
+/// The service name AI requests go under in the ledger.
+pub const LEDGER_SERVICE: &str = "llm";
+
+/// One step's services in the order they take over ([`LlmSettings::services`]).
+pub(crate) struct Services<'a> {
+    chats: Vec<Chat<'a>>,
+    /// The chosen service with its full patience, for when no backup could help.
+    last_resort: Chat<'a>,
+    in_use: std::sync::atomic::AtomicUsize,
+    control: &'a crate::dispatch::TaskControl,
+}
+
+impl<'a> Services<'a> {
+    pub(crate) fn new(
+        settings: &'a [LlmSettings],
+        purpose: Purpose,
+        control: &'a crate::dispatch::TaskControl,
+    ) -> Self {
+        let chats: Vec<_> = settings
+            .iter()
+            .enumerate()
+            .map(|(backup, s)| {
+                let mut chat = Chat {
+                    backup,
+                    ..Chat::new(s, purpose, control)
+                };
+                if backup + 1 < settings.len() {
+                    // Another service can do the work now: no two minutes of waiting
+                    // for a rate limit to pass.
+                    chat.policy.busy_attempts = 0;
+                }
+                chat
+            })
+            .collect();
+        Self {
+            last_resort: Chat::new(&settings[0], purpose, control),
+            in_use: control.service_in_use(LEDGER_SERVICE).into(),
+            chats,
+            control,
+        }
+    }
+
+    /// Asks the service in use and, when it cannot go on ([`moves_on`]), the ones after
+    /// it. The rest of the run stays with the service that took over, instead of every
+    /// batch waiting on the one that is out. An answer any of them gave an earlier run
+    /// is taken before anything is sent: a `usable` one, else one that says how to ask
+    /// on (it ran out of output), whose follow-up may be saved as well.
+    pub(crate) fn ask<T>(
+        &self,
+        request: impl Fn(&Chat<'_>) -> Result<T>,
+        usable: impl Fn(&T) -> bool,
+    ) -> Result<T> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.chats.len() > 1 && self.control.resumes_requests() {
+            let mut unusable = None;
+            for chat in &self.chats {
+                let saved = Chat {
+                    replay_only: true,
+                    ..chat.clone()
+                };
+                match request(&saved) {
+                    Ok(answer) if usable(&answer) => return Ok(answer),
+                    Ok(answer) => unusable = unusable.or(Some(answer)),
+                    Err(_) => {}
+                }
+            }
+            if let Some(answer) = unusable {
+                return Ok(answer);
+            }
+        }
+        let last = self.chats.len() - 1;
+        let mut index = self.in_use.load(Relaxed).min(last);
+        loop {
+            let error = match request(&self.chats[index]) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            // Signed out of ChatGPT: nothing was sent, and nothing will be.
+            let signed_out = self.chats[index].settings.provider == LlmProvider::Codex
+                && crate::provider::auth_headers(self.chats[index].settings).is_err();
+            if !signed_out && !moves_on(&error) {
+                return Err(error);
+            }
+            if index == last {
+                return if last == 0 {
+                    Err(error)
+                } else {
+                    // The chosen service may only have been busy, and the backups are
+                    // no help: wait for it as if there were none.
+                    request(&self.last_resort)
+                };
+            }
+            // Another batch may have moved on already, and further.
+            let before = self.in_use.fetch_max(index + 1, Relaxed);
+            index = before.max(index + 1);
+            if before < index {
+                self.control.use_service(LEDGER_SERVICE, index);
+                tracing::warn!(
+                    "{}",
+                    tr!(
+                        "AI 服务暂时无法继续，改用备用服务 {}：{} / The AI service cannot go on; using backup {}: {}",
+                        self.chats[index].name(),
+                        format!("{error:#}"),
+                        self.chats[index].name(),
+                        format!("{error:#}")
+                    )
+                );
+            }
+        }
+    }
+}
+
+/// Whether another service may do what this one could not: it limits requests, is out
+/// of credit, refuses the key, lacks the model, fails, or cannot be reached. Not a
+/// refusal of the text or an unusable answer, which are about the request, and not an
+/// answer that was lost while the person wants to be asked before paying twice. (An
+/// error status is an answer: nothing was delivered that could be paid for again.)
+fn moves_on(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::dispatch::Failure>()
+        .is_some_and(|failure| match failure.status {
+            Some(401..=404 | 408 | 429 | 500..=599) => true,
+            Some(400..=499) => false,
+            _ => failure.retryable && !failure.unusable && !failure.repeats,
+        })
 }
 
 /// A service's answer: its text, whether it stopped at its output limit, and
@@ -1286,6 +1508,9 @@ pub(crate) struct Segments {
     pub segments: Vec<(usize, String)>,
     pub truncated: bool,
     pub sent: bool,
+    /// The service takes an output limit from here. Codex does not: asking it with the
+    /// full budget is the same request.
+    pub budgeted: bool,
 }
 
 /// The finished items of an answer cut off at its output limit: every complete
@@ -1340,7 +1565,18 @@ impl<'a> Chat<'a> {
             control,
             policy: retry_policy(settings),
             resend: resend_rule(settings),
+            backup: 0,
+            replay_only: false,
         }
+    }
+
+    /// The service for people: its model, and where it runs.
+    fn name(&self) -> String {
+        let host = url::Url::parse(&crate::provider::endpoint(self.settings))
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        format!("{} ({host})", self.settings.model)
     }
 
     /// 发 chat/completions 请求并返回 message.content。`validate` 校验正文结构，在请求
@@ -1477,7 +1713,9 @@ impl<'a> Chat<'a> {
             .collect();
         self.control.request_with_former(
             &crate::dispatch::RequestSpec {
-                service: "llm",
+                service: LEDGER_SERVICE,
+                backup: self.backup,
+                replay_only: self.replay_only,
                 purpose: self.purpose.into(),
                 description,
                 endpoint: &url,
@@ -1486,12 +1724,10 @@ impl<'a> Chat<'a> {
                 resend: self.resend,
                 secrets: &secrets,
             },
-            || {
-                if self.purpose == Purpose::Proofreading {
-                    former_proofreading_bodies(s, identity)
-                } else {
-                    Vec::new()
-                }
+            || match self.purpose {
+                Purpose::Proofreading => former_proofreading_bodies(s, identity),
+                Purpose::Summary => crate::summarize::former_bodies(identity),
+                Purpose::Translation => Vec::new(),
             },
             || {
                 let mut request = self.agent.post(&url);
@@ -1555,6 +1791,7 @@ impl<'a> Chat<'a> {
         single_attempt: bool,
     ) -> Result<Segments> {
         let expected = items.len();
+        let budgeted = self.settings.provider != LlmProvider::Codex;
         // A part of a batch asked on its own is sent once: the batch it came from
         // already had its retries. A request refused only for now still waits.
         let policy = crate::pool::RetryPolicy {
@@ -1618,6 +1855,7 @@ impl<'a> Chat<'a> {
                     segments: Vec::new(),
                     truncated: true,
                     sent: error_was_sent(&error),
+                    budgeted,
                 });
             }
             Err(error) => return Err(error),
@@ -1628,6 +1866,7 @@ impl<'a> Chat<'a> {
                 segments: salvage_segments(&answer.content, expected),
                 truncated: true,
                 sent,
+                budgeted,
             });
         }
         let reconciled = usable(&answer.content)?;
@@ -1642,6 +1881,7 @@ impl<'a> Chat<'a> {
             segments: reconciled.segments,
             truncated: !reconciled.complete,
             sent,
+            budgeted,
         })
     }
 }
@@ -2234,6 +2474,7 @@ mod tests {
             concurrency: 8,
             auto_retry: true,
             retry_attempts: 4,
+            backups: Vec::new(),
         }
     }
 
@@ -2314,12 +2555,12 @@ mod tests {
     fn chat_body_text_vs_vision() {
         let s = test_settings();
         let items = ["hello"];
-        let text_only = build_chat_body(&s, &items, None).unwrap();
+        let text_only = build_chat_body(&s, None, &items, None).unwrap();
         let user: &Vec<serde_json::Value> = text_only["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 1);
         assert_eq!(user[0]["type"], "text");
 
-        let vision = build_chat_body(&s, &items, Some("aGVsbG8=")).unwrap();
+        let vision = build_chat_body(&s, None, &items, Some("aGVsbG8=")).unwrap();
         let user: &Vec<serde_json::Value> = vision["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 2, "带图时附 image_url 内容块");
         assert_eq!(user[1]["type"], "image_url");
@@ -2333,6 +2574,63 @@ mod tests {
             sys.contains("\"segments\""),
             "系统提示与 response_format=json_object 同为 segments 对象契约"
         );
+    }
+
+    /// Issue 109: the prompts are in Chinese, so they name the language of a transcript
+    /// in another one; what earlier versions sent without that is still found.
+    #[test]
+    fn the_prompt_names_the_language_and_its_former_wording_is_kept() {
+        let items = ["So today we talk about eigenvalues."];
+        for provider in [LlmProvider::OpenAiCompatible, LlmProvider::Codex] {
+            let s = LlmSettings {
+                provider,
+                ..test_settings()
+            };
+            for image in [None, Some("aGVsbG8=")] {
+                let plain = build_chat_body(&s, None, &items, image).unwrap();
+                for unnamed in ["zh", "zh-Hans"] {
+                    let body = build_chat_body(&s, Some(unnamed), &items, image).unwrap();
+                    assert_eq!(body, plain, "{unnamed}");
+                }
+                let english = build_chat_body(&s, Some("en"), &items, image).unwrap();
+                assert!(english.to_string().contains("主要语言是 English"));
+                let former = former_proofreading_bodies(&s, &english);
+                assert_eq!(former[0], plain);
+                assert_eq!(former[1..], former_proofreading_bodies(&s, &plain)[..]);
+                assert_eq!(former.len(), 1 + FORMER_PROOFREADING_RULES.len());
+                // Also inside what the ledger keeps of a request sent another way.
+                let full = serde_json::json!({"budget": "full", "request": english});
+                assert_eq!(
+                    former_proofreading_bodies(&s, &full)[0],
+                    serde_json::json!({"budget": "full", "request": plain})
+                );
+            }
+        }
+    }
+
+    /// A proofread English transcript finished by 3.0.3 is not paid for again.
+    #[test]
+    fn a_request_finished_without_the_language_note_is_not_sent_again() {
+        let text = "So today we are going to talk about the most important idea in linear \
+                    algebra, and that is what we call the eigenvalues of a matrix.";
+        let (url, bodies) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        let s = polish_settings(url, 1);
+        let work = tempfile::tempdir().unwrap();
+        let open = || crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+        let control = open();
+        let plain = build_chat_body(&s, None, &[text], None).unwrap();
+        Chat::new(&s, Purpose::Proofreading, &control)
+            .send(&plain, "", Default::default(), false, &|_, _| Ok(()))
+            .unwrap();
+        let mut sections = one_section(&[text]);
+        let report = polish_sections_report(&mut sections, Path::new(""), &s, &open()).unwrap();
+        assert_eq!(
+            (report.succeeded, report.failed),
+            (1, 0),
+            "{:?}",
+            report.note
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -3481,6 +3779,307 @@ mod tests {
         assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
+    /// `chosen` with `backups` behind it, each under its own model name.
+    fn with_backups(chosen: String, backups: &[String]) -> LlmSettings {
+        LlmSettings {
+            backups: backups
+                .iter()
+                .enumerate()
+                .map(|(index, url)| crate::llm_settings::BackupService {
+                    base_url: url.clone(),
+                    model: format!("backup-{}", index + 1),
+                    ..Default::default()
+                })
+                .collect(),
+            ..polish_settings(chosen, 2)
+        }
+    }
+
+    /// Issue 108: 259 paragraphs, and the service reached its daily limit on the way.
+    #[test]
+    fn a_backup_finishes_what_a_limited_service_cannot() {
+        let (chosen, sent) = scripted_service(|number, items| {
+            if number < 2 {
+                streamed(&proofread(items), "stop")
+            } else {
+                status(429)
+            }
+        });
+        let (backup, taken) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        let s = with_backups(chosen, &[backup]);
+        let work = tempfile::tempdir().unwrap();
+        let open = || crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+        let originals: Vec<String> = (0..BATCH * 6).map(|i| format!("paragraph {i}")).collect();
+        let mut sections = timed_section(&originals);
+        let control = open();
+        let report = polish_sections_report(&mut sections, Path::new(""), &s, &control).unwrap();
+        assert_eq!((report.succeeded, report.failed), (BATCH * 6, 0));
+        assert_eq!(texts(&sections).len(), BATCH * 6);
+        // Two batches, then the retries of the third; the others went straight on.
+        assert_eq!(sent.lock().unwrap().len(), 2 + 2);
+        let bodies = taken.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies.iter().all(|body| body["model"] == "backup-1"));
+        // The next step of the same run stays with the backup.
+        assert_eq!(control.service_in_use(LEDGER_SERVICE), 1);
+
+        // Another run finds every batch finished, whichever service did it.
+        let mut again = timed_section(&originals);
+        let report = polish_sections_report(&mut again, Path::new(""), &s, &open()).unwrap();
+        assert_eq!((report.succeeded, report.failed), (BATCH * 6, 0));
+        assert_eq!(sent.lock().unwrap().len(), 4);
+        assert_eq!(taken.lock().unwrap().len(), 4);
+        assert_eq!(texts(&again), texts(&sections));
+    }
+
+    /// A note left unfinished by its service is completed by a backup added later,
+    /// without sending what was finished.
+    #[test]
+    fn a_backup_added_for_a_retry_takes_only_the_unfinished_part() {
+        let (chosen, sent) = scripted_service(|number, items| {
+            if number == 0 {
+                streamed(&proofread(items), "stop")
+            } else {
+                status(403)
+            }
+        });
+        let work = tempfile::tempdir().unwrap();
+        let originals: Vec<String> = (0..BATCH * 3).map(|i| format!("paragraph {i}")).collect();
+        let run = |s: &LlmSettings| {
+            let control =
+                crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+            polish_sections_report(&mut timed_section(&originals), Path::new(""), s, &control)
+                .unwrap()
+        };
+        let report = run(&with_backups(chosen.clone(), &[]));
+        assert_eq!(report.failed, BATCH * 2);
+        assert_eq!(sent.lock().unwrap().len(), 3);
+        let (backup, taken) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        let report = run(&with_backups(chosen, &[backup]));
+        assert_eq!(report.failed, 0, "{:?}", report.note);
+        assert_eq!(sent.lock().unwrap().len(), 4);
+        assert_eq!(taken.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_refusal_of_the_text_and_a_stop_do_not_move_to_a_backup() {
+        let (backup, taken) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        for code in [400, 422] {
+            let (chosen, _) = scripted_service(move |_, _| status(code));
+            let s = with_backups(chosen, std::slice::from_ref(&backup));
+            let report = polish_sections_report(
+                &mut one_section(&["text"]),
+                Path::new(""),
+                &s,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(report.failed, 1);
+        }
+        assert!(taken.lock().unwrap().is_empty());
+        let lost = |retryable| {
+            moves_on(&anyhow::Error::new(crate::dispatch::Failure::with_status(
+                None, retryable, "",
+            )))
+        };
+        assert!(lost(true) && !lost(false));
+        assert!(!moves_on(&anyhow::Error::new(
+            crate::dispatch::Failure::local("stopped")
+        )));
+    }
+
+    #[test]
+    fn a_failing_or_unreachable_service_moves_to_its_backup() {
+        let (backup, taken) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        let (failing, _) = scripted_service(|_, _| status(500));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = format!("http://{}/v1", closed.local_addr().unwrap());
+        drop(closed);
+        for (index, chosen) in [failing, unreachable].into_iter().enumerate() {
+            let report = polish_sections_report(
+                &mut one_section(&["text"]),
+                Path::new(""),
+                &with_backups(chosen, std::slice::from_ref(&backup)),
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(report.failed, 0, "{:?}", report.note);
+            assert_eq!(taken.lock().unwrap().len(), index + 1);
+        }
+    }
+
+    /// Two accounts at one gateway differ only in their key.
+    #[test]
+    fn a_backup_with_the_same_address_and_model_is_asked_in_its_own_right() {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let (url, sent) = scripted_service(move |_, items| {
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                status(401)
+            } else {
+                streamed(&proofread(items), "stop")
+            }
+        });
+        let mut s = with_backups(url.clone(), &[url]);
+        s.backups[0].model = s.model.clone();
+        let work = tempfile::tempdir().unwrap();
+        let control = crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+        let report =
+            polish_sections_report(&mut one_section(&["text"]), Path::new(""), &s, &control)
+                .unwrap();
+        assert_eq!(report.failed, 0, "{:?}", report.note);
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    /// When no backup helps, a service that was only busy is waited for after all.
+    #[test]
+    fn a_busy_service_is_waited_for_when_its_backups_are_no_help() {
+        let (chosen, sent) = scripted_service(|number, items| {
+            if number < 4 {
+                status(429)
+            } else {
+                streamed(&proofread(items), "stop")
+            }
+        });
+        let (broken, _) = scripted_service(|_, _| status(401));
+        let s = with_backups(chosen, &[broken]);
+        let report = polish_sections_report(
+            &mut one_section(&["text"]),
+            Path::new(""),
+            &s,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(report.failed, 0, "{:?}", report.note);
+        assert_eq!(sent.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn screenshots_go_only_to_a_backup_that_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("slide.jpg"), b"not decoded").unwrap();
+        for vision in [false, true] {
+            let (chosen, sent) = scripted_service(|_, _| status(401));
+            let (backup, taken) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+            let mut s = with_backups(chosen, &[backup]);
+            s.vision = true;
+            s.backups[0].vision = vision;
+            let mut sections = one_section(&["text"]);
+            sections[0].image = "slide.jpg".into();
+            let report =
+                polish_sections_report(&mut sections, dir.path(), &s, &Default::default()).unwrap();
+            assert_eq!(report.failed, 0, "{:?}", report.note);
+            let has_image =
+                |bodies: &Bodies| bodies.lock().unwrap()[0].to_string().contains("image_url");
+            assert!(has_image(&sent));
+            assert_eq!(has_image(&taken), vision);
+        }
+    }
+
+    /// The backup ran out of output on each batch and finished it with the full budget.
+    /// The chosen service works again on the next run, which sends it nothing of that.
+    #[test]
+    fn work_a_backup_finished_on_a_second_request_is_not_sent_again() {
+        let limited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let recovered = limited.clone();
+        let (chosen, sent) = scripted_service(move |_, items| {
+            if limited.load(std::sync::atomic::Ordering::SeqCst) {
+                status(429)
+            } else {
+                streamed(&proofread(items), "stop")
+            }
+        });
+        // The batch, the batch with the full budget, then each half of it.
+        let (backup, taken) = scripted_service(|_, items| {
+            if items.len() > 1 {
+                streamed("{\"segments\":[{\"id\":0,\"text\":\"", "length")
+            } else {
+                streamed(&proofread(items), "stop")
+            }
+        });
+        let s = with_backups(chosen, &[backup]);
+        let work = tempfile::tempdir().unwrap();
+        let run = || {
+            let control =
+                crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+            let mut sections = one_section(&["一", "二"]);
+            let report =
+                polish_sections_report(&mut sections, Path::new(""), &s, &control).unwrap();
+            assert_eq!(report.failed, 0, "{:?}", report.note);
+            texts(&sections)
+        };
+        let first = run();
+        let (before, by_backup) = (sent.lock().unwrap().len(), taken.lock().unwrap().len());
+        assert_eq!(by_backup, 4);
+        recovered.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(run(), first);
+        assert_eq!(sent.lock().unwrap().len(), before);
+        assert_eq!(taken.lock().unwrap().len(), by_backup);
+    }
+
+    /// What ran out of output in an earlier run, whichever service it was, is asked for
+    /// again: the saved answers are followed once, not kept to.
+    #[test]
+    fn a_batch_that_ran_out_of_output_is_not_stuck_once_a_backup_is_added() {
+        let cut_off = "{\"segments\":[{\"id\":0,\"text\":\"";
+        let work = tempfile::tempdir().unwrap();
+        let run = |s: &LlmSettings, items: &[&str]| {
+            let control =
+                crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+            let mut sections = one_section(items);
+            polish_sections_report(&mut sections, Path::new(""), s, &control).unwrap()
+        };
+        let working = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let recovers = working.clone();
+        let (chosen, sent) = scripted_service(move |_, items| {
+            // "二" alone gets through from the start.
+            if working.load(std::sync::atomic::Ordering::SeqCst) || items == ["二"] {
+                streamed(&proofread(items), "stop")
+            } else {
+                streamed(cut_off, "length")
+            }
+        });
+        let (backup, taken) = scripted_service(move |_, _| streamed(cut_off, "length"));
+        let alone = with_backups(chosen.clone(), &[]);
+        let backed = with_backups(chosen, &[backup]);
+        for items in [&["三", "四"][..], &["一", "二"]] {
+            recovers.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert!(run(&alone, items).failed > 0);
+            // Still out of output: asked again, though, not given up on unasked.
+            let before = sent.lock().unwrap().len();
+            assert!(run(&backed, items).failed > 0);
+            assert!(sent.lock().unwrap().len() > before);
+            recovers.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(run(&backed, items).failed, 0);
+            let done = sent.lock().unwrap().len();
+            assert_eq!(run(&backed, items).failed, 0);
+            assert_eq!(sent.lock().unwrap().len(), done);
+        }
+        assert!(taken.lock().unwrap().is_empty());
+    }
+
+    /// Without automatic retries an error status still moves on: it is an answer, and
+    /// the backup is another service.
+    #[test]
+    fn a_backup_takes_over_from_an_error_without_automatic_retries() {
+        for code in [500, 503] {
+            let (chosen, sent) = scripted_service(move |_, _| status(code));
+            let (backup, _) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+            let s = LlmSettings {
+                auto_retry: false,
+                ..with_backups(chosen, &[backup])
+            };
+            let report = polish_sections_report(
+                &mut one_section(&["text"]),
+                Path::new(""),
+                &s,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(report.failed, 0, "{:?}", report.note);
+            assert_eq!(sent.lock().unwrap().len(), 1);
+        }
+    }
+
     /// A batch read back from its receipt reports `replayed: true` without sending.
     #[test]
     fn work_read_back_marks_answer_as_replayed() {
@@ -3490,7 +4089,7 @@ mod tests {
             scripted_service(|_, _| streamed(r#"{"segments":[{"id":0,"text":"好"}]}"#, "stop"));
         let settings = polish_settings(url, 1);
         let chat = Chat::new(&settings, Purpose::Proofreading, &control);
-        let body = build_chat_body(&settings, &["原文"], None).unwrap();
+        let body = build_chat_body(&settings, None, &["原文"], None).unwrap();
         let first = chat
             .segments(&body, "seg", &["原文"], Some(256), false)
             .unwrap();

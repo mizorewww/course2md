@@ -1094,6 +1094,59 @@ fn bilibili_retry_delay_steps(retries: usize) -> Option<std::time::Duration> {
         .map(std::time::Duration::from_secs)
 }
 
+/// Why yt-dlp found no video on a YouTube page it could read: it could not run the
+/// player's JavaScript challenges, so every format was withheld.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerFailure {
+    /// This yt-dlp is older than the player YouTube now serves.
+    Outdated,
+    /// No JavaScript runtime is installed to run them with.
+    NoRuntime,
+}
+
+impl PlayerFailure {
+    /// Reads yt-dlp's whole output: its last error only says that no format is left,
+    /// and the reason is a warning before it.
+    pub fn from_output(stderr: &str) -> Option<Self> {
+        let lower = stderr.to_ascii_lowercase();
+        let error = lower
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| line.starts_with("error:"))?;
+        if ![
+            "requested format is not available",
+            "the page needs to be reloaded",
+            "no video formats found",
+        ]
+        .iter()
+        .any(|words| error.contains(words))
+        {
+            return None;
+        }
+        // Checked first: without a runtime the challenges fail as well.
+        if lower.contains("no supported javascript runtime") {
+            Some(Self::NoRuntime)
+        } else if lower.contains("challenge solving failed") {
+            Some(Self::Outdated)
+        } else {
+            None
+        }
+    }
+
+    /// What to do about it, for a preview and for a failed task.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Self::Outdated => tr!(
+                "YouTube 更新了播放器，当前的 yt-dlp 无法读取这个视频。请安装最新版 yt-dlp 后重试（course2md 会自动使用较新的版本），或更新 course2md。 / YouTube changed its player and this yt-dlp cannot read the video. Install the newest yt-dlp and try again (course2md uses the newer one), or update course2md."
+            ),
+            Self::NoRuntime => tr!(
+                "读取这个 YouTube 视频需要 JavaScript 运行环境。请安装 Deno（deno.com）或 Node.js 后重试。 / Reading this YouTube video needs a JavaScript runtime. Install Deno (deno.com) or Node.js and try again."
+            ),
+        }
+    }
+}
+
 /// Machine consumers (the desktop task protocol) get desktop-specific guidance.
 pub(crate) fn bilibili_hint(error: anyhow::Error) -> anyhow::Error {
     if crate::progress::is_json() {
@@ -1134,7 +1187,7 @@ fn login_tip_with_blocked(
         {
             Some(crate::auth::youtube_blocked_hint())
         } else {
-            crate::auth::login_hint(url, &failure.cause)
+            crate::auth::login_hint(url, &failure.cause).or(failure.hint)
         };
     }
     error
@@ -1164,7 +1217,7 @@ impl YtDlpFailure {
             .to_owned();
         Self {
             cause,
-            hint: None,
+            hint: PlayerFailure::from_output(stderr).map(PlayerFailure::advice),
             code,
             tail: crate::error::tail_lines(stderr, 5),
         }
@@ -1507,6 +1560,48 @@ mod tests {
             anyhow::Error::new(YtDlpFailure::new(Some(1), gone)),
         );
         assert!(!format!("{error:#}").contains("--login"));
+    }
+
+    /// The report behind issue 111, shortened: the last error only says no format is
+    /// left, and the challenge the bundled yt-dlp could not solve is a warning.
+    const UNSOLVED_PLAYER: &str = "WARNING: [youtube] [jsc] Error solving n challenge request using \"node\" provider: Error running node process (returncode: 1)
+WARNING: [youtube] N72nuhwlA3Q: n challenge solving failed: Some formats may be missing.
+WARNING: Only images are available for download. use --list-formats to see them
+ERROR: [youtube] N72nuhwlA3Q: Requested format is not available. Use --list-formats for a list of available formats";
+
+    #[test]
+    fn a_player_yt_dlp_cannot_solve_is_named_with_what_to_do() {
+        assert_eq!(
+            PlayerFailure::from_output(UNSOLVED_PLAYER),
+            Some(PlayerFailure::Outdated)
+        );
+        let runtime = format!(
+            "WARNING: [youtube] No supported JavaScript runtime could be found.\n{UNSOLVED_PLAYER}"
+        );
+        assert_eq!(
+            PlayerFailure::from_output(&runtime),
+            Some(PlayerFailure::NoRuntime)
+        );
+        // A format the person asked for is missing, or the challenge only cost some
+        // formats before another failure: neither is the player's doing.
+        for other in [
+            "ERROR: [youtube] x: Requested format is not available. Use --list-formats",
+            "WARNING: n challenge solving failed\nERROR: [youtube] x: Private video. Sign in",
+            "WARNING: n challenge solving failed",
+        ] {
+            assert_eq!(PlayerFailure::from_output(other), None, "{other}");
+        }
+        let text = login_tip(
+            "https://www.youtube.com/watch?v=N72nuhwlA3Q",
+            anyhow::Error::new(YtDlpFailure::new(Some(1), UNSOLVED_PLAYER)),
+        )
+        .to_string();
+        assert!(
+            text.lines()
+                .nth(1)
+                .is_some_and(|line| line.contains("yt-dlp")),
+            "{text}"
+        );
     }
 
     #[test]

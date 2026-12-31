@@ -27,6 +27,8 @@ mod settings_ui;
 mod storage_ui;
 mod task_runner;
 mod task_ui;
+#[cfg(windows)]
+mod tray;
 mod validation;
 mod views;
 mod youtube_ui;
@@ -326,6 +328,13 @@ impl Desktop {
     /// remounts rows as they re-enter the viewport, which must not replay it.
     fn enter_once(&mut self, id: String) -> bool {
         self.entered.insert(id)
+    }
+
+    /// Whether the window is closed for the first time, which says where the app went.
+    #[cfg(windows)]
+    fn first_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut next = self.application_edit_base();
+        !std::mem::replace(&mut next.close_explained, true) && self.commit_application(next, cx)
     }
 
     fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1268,6 +1277,11 @@ pub(crate) fn secondary_binding<A: gpui::Action>(
 fn main() {
     validation::init_validation_diagnostics();
     let capturing = cfg!(feature = "capture") && std::env::var_os("COURSE2MD_CAPTURE").is_some();
+    // The app may be running with its window closed: show that one.
+    #[cfg(windows)]
+    if !capturing && tray::show_running_app() {
+        return;
+    }
     let app = gpui_kit::application().with_assets(symbols::Assets);
     if !capturing {
         app.on_reopen(|cx| {
@@ -1327,7 +1341,7 @@ fn main() {
                 )
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_window_title("course2md");
                 #[cfg(feature = "performance")]
                 performance::start(window, cx);
@@ -1365,24 +1379,23 @@ fn main() {
                         cx.quit();
                     }
                 });
-                window.on_window_should_close(cx, move |_, cx| {
-                    // macOS keeps the app running with its window hidden. Other
-                    // platforms cannot hide, so closing the window quits the app.
-                    if !cfg!(target_os = "macos") {
-                        return weak
-                            .update(cx, |this, cx| this.request_close(cx))
-                            .unwrap_or(true);
+                #[cfg(windows)]
+                if !capturing {
+                    tray::install(weak.clone(), window, cx);
+                }
+                window.on_window_should_close(cx, move |window, cx| {
+                    // Closing the window leaves the app, and its tasks, running: on macOS
+                    // in the Dock, on Windows in the notification area. Elsewhere nothing
+                    // would bring the window back, so closing it quits the app.
+                    let saved = |this: &mut Desktop, cx: &mut Context<Desktop>| {
+                        this.save_reading_position(cx);
+                        this.flush_settings_for_exit(cx) && this.save_current_draft(cx)
+                    };
+                    if hide_on_close(window, &weak, saved, cx) {
+                        return false;
                     }
-                    let saved = weak
-                        .update(cx, |this, cx| {
-                            this.save_reading_position(cx);
-                            this.flush_settings_for_exit(cx) && this.save_current_draft(cx)
-                        })
-                        .unwrap_or(true);
-                    if saved {
-                        cx.hide();
-                    }
-                    false
+                    weak.update(cx, |this, cx| this.request_close(cx))
+                        .unwrap_or(true)
                 });
                 view
             },
@@ -1415,6 +1428,43 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+/// Hides the window being closed, once `save` has kept what it holds. `false` where
+/// closing it has to quit the app.
+#[cfg_attr(
+    not(windows),
+    expect(unused_variables, reason = "macOS hides the app, and Linux nothing")
+)]
+fn hide_on_close(
+    window: &mut Window,
+    view: &WeakEntity<Desktop>,
+    save: impl FnOnce(&mut Desktop, &mut Context<Desktop>) -> bool,
+    cx: &mut App,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if view.update(cx, save).unwrap_or(true) {
+            cx.hide();
+        }
+        true
+    }
+    #[cfg(windows)]
+    {
+        if !tray::available() {
+            return false;
+        }
+        // Not saved: the window stays and says why.
+        if view.update(cx, save).unwrap_or(true) {
+            let first = view
+                .update(cx, |this, cx| this.first_close(cx))
+                .unwrap_or(false);
+            tray::hide(window, first, cx);
+        }
+        true
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
 }
 
 /// The menu bar, in the interface language; installed again when it changes.

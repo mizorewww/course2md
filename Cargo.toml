@@ -66,8 +66,13 @@ trash = "5"
 keyring = "4"
 security-framework = "3.7"
 embed-resource = "3.0"
+# The versions GPUI's Windows platform uses.
+windows = "0.62.2"
+raw-window-handle = "0.6"
 mirror-fetch = { version = "0.1", features = ["ip-lookup"] }
 slide-detect = "0.1"
+# The comparison slide-detect uses, for pictures it is not asked about again.
+image-compare = { version = "0.5", default-features = false }
 subtitle-parse = { version = "0.1", features = ["serde"] }
 
 [profile.dev]

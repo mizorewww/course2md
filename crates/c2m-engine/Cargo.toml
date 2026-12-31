@@ -23,6 +23,8 @@ c2m-protocol = { path = "../c2m-protocol" }
 c2m-source = { path = "../c2m-source" }
 anyhow.workspace = true
 clap = { workspace = true, optional = true }
+image.workspace = true
+image-compare.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 slide-detect.workspace = true

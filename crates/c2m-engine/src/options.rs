@@ -580,6 +580,10 @@ pub fn print_effective(cfg: &settings::ConfigFile) -> Result<()> {
         "translate",
         cfg.llm.translate.as_deref().unwrap_or("-")
     );
+    let backups: Vec<_> = cfg.llm.backups.iter().map(|b| b.model.as_str()).collect();
+    if !backups.is_empty() {
+        println!("  {:<17}: {}", "backups", backups.join(", "));
+    }
     Ok(())
 }
 
@@ -704,6 +708,24 @@ mod tests {
                 .lines()
                 .any(|line| line == "#formats = [\"md\", \"html\"]")
         );
+    }
+
+    #[test]
+    fn the_templates_backup_services_are_read_when_uncommented() {
+        let text = template();
+        let example = text.split("# [[llm.backups]]").nth(1).unwrap();
+        let settings: String = example
+            .lines()
+            .filter(|line| line.contains(" = "))
+            .map(|line| format!("{}\n", line.trim_start_matches('#')))
+            .collect();
+        let file: settings::ConfigFile =
+            toml::from_str(&format!("[[llm.backups]]\n{settings}")).unwrap();
+        assert_eq!(file.llm.backups.len(), 1);
+        assert_eq!(file.llm.backups[0].base_url, "https://api.example.com/v1");
+        // A saved configuration with backups reads back the same.
+        let saved = toml::to_string_pretty(&file).unwrap();
+        assert!(toml::from_str::<settings::ConfigFile>(&saved).unwrap() == file);
     }
 
     #[test]

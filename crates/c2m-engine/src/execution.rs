@@ -185,9 +185,12 @@ pub struct Request {
     /// Reserved for the cooperative pause/cancel protocol; never sent as argv.
     #[serde(default)]
     pub control_path: Option<PathBuf>,
+    /// By service: "asr", "llm", and [`backup_name`] for the backups of the latter.
     #[serde(default)]
     pub service_versions: BTreeMap<String, String>,
 }
+
+pub use crate::dispatch::backup_name;
 
 impl Request {
     /// Where this task publishes its note.
@@ -411,6 +414,9 @@ impl Request {
                 serde_json::json!({"kind":"reprocess", "source_id":self.source_id, "base_version_id":base_task_id,"components":components})
             }
         };
+        // As with the configuration: a backup is no part of what the task is.
+        let mut service_versions = self.service_versions.clone();
+        service_versions.retain(|name, _| !crate::dispatch::is_backup_name(name));
         Ok(serde_json::json!({
             "operation":operation,
             "schema": self.schema, "task_id": self.task_id, "course_id": self.course_id,
@@ -418,7 +424,7 @@ impl Request {
             "author": self.author, "duration": self.duration, "config": config,
             "subtitle_digest": subtitle_digest,
             "subtitle_events": self.subtitle_events, "local_digest": local_digest,
-            "service_versions": self.service_versions, "allow_unauthenticated_asr":self.allow_unauthenticated_asr,
+            "service_versions": service_versions, "allow_unauthenticated_asr":self.allow_unauthenticated_asr,
         }))
     }
 }

@@ -2,8 +2,8 @@ name: desktop windows check
 
 # Manual check of the desktop window on a real Windows machine: renders pages and
 # dialogs through the capture build, then launches the normal build on a fresh profile
-# and works the title bar with real mouse input (captions, double-click, drag), with
-# screenshots. Page content is the capture step's: pixel positions in a page go stale.
+# and works the title bar with real mouse input (captions, double-click, drag) and the
+# notification area icon that closing leaves behind, with screenshots. Page content is the capture step's: pixel positions in a page go stale.
 on:
   workflow_dispatch:
     inputs:
@@ -57,6 +57,22 @@ jobs:
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
             [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
             [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string s);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            // The hidden window that receives the notification icon's messages.
+            public static IntPtr Tray() {
+              IntPtr found = IntPtr.Zero;
+              EnumWindows((h, l) => {
+                var name = new System.Text.StringBuilder(256); GetClassNameW(h, name, 256);
+                if (name.ToString().StartsWith("course2md.tray.")) { found = h; return false; }
+                return true;
+              }, IntPtr.Zero);
+              return found;
+            }
             public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(150); mouse_event(2,0,0,0,IntPtr.Zero); mouse_event(4,0,0,0,IntPtr.Zero); }
             public static void DoubleClick(int x, int y) { Click(x, y); System.Threading.Thread.Sleep(80); mouse_event(2,0,0,0,IntPtr.Zero); mouse_event(4,0,0,0,IntPtr.Zero); }
             public static void Drag(int x, int y, int x2, int y2) {
@@ -108,8 +124,45 @@ jobs:
           [W]::MoveWindow($h, 0, 0, 1000, 720, $true) | Out-Null; Start-Sleep 1
           [W]::Click($R - 115, 16); Start-Sleep 2; Log "minimized: $([W]::IsIconic($h))"; Shot '17-minimized'
           [W]::ShowWindow($h, 9) | Out-Null; Start-Sleep 2
-          [W]::Click($R - 23, 16); Start-Sleep 5; $p.Refresh(); Log "exited after close: $($p.HasExited)"; Shot '18-closed'
-          $p.Refresh()
+          # Closing leaves the app in the notification area; a second launch, a click on
+          # the icon and its menu bring it back or quit it.
+          $failures = @()
+          function Expect($what, $ok) { Log "$what`: $ok"; if (-not $ok) { $script:failures += $what } }
+          # The pointer comes from elsewhere, as a person's does: it was left on the button.
+          function Close() { [W]::SetForegroundWindow($h) | Out-Null; [W]::MoveWindow($h, 0, 0, 1000, 720, $true) | Out-Null; [W]::SetCursorPos(500, 400) | Out-Null; Start-Sleep 1; [W]::Click($R - 23, 16); Start-Sleep 3; $p.Refresh() }
+          Close; Shot '18-closed'
+          Expect 'still running after close' (-not $p.HasExited)
+          Expect 'window hidden after close' (-not [W]::IsWindowVisible($h))
+          # The taskbar's overflow (its place on the 1024x768 screen) holds a new app's icon.
+          [W]::Click(806, 744); Start-Sleep 2; Shot '18-overflow'
+          [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+          $second = Start-Process -FilePath 'target/debug/course2md-desktop.exe' -PassThru
+          Expect 'second launch hands over and exits' ($second.WaitForExit(20000))
+          Start-Sleep 3; Shot '19-second-launch'
+          Expect 'second launch shows the window' ([W]::IsWindowVisible($h))
+          Close
+          Expect 'window hidden after closing again' (-not [W]::IsWindowVisible($h))
+          $tray = [W]::Tray()
+          Expect 'icon window found' ($tray -ne [IntPtr]::Zero)
+          # WM_APP + 1 is the icon's message; the low word says what happened: NIN_SELECT.
+          [W]::PostMessageW($tray, 0x8001, [IntPtr]::Zero, [IntPtr]0x10400) | Out-Null
+          Start-Sleep 3; Shot '20-icon-click'
+          Expect 'icon click shows the window' ([W]::IsWindowVisible($h))
+          # A new taskbar is announced with the icon still there when the display's scale
+          # changes, and anyone may ask any window to close: neither loses the icon.
+          [W]::PostMessageW($tray, [W]::RegisterWindowMessageW('TaskbarCreated'), [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+          [W]::PostMessageW($tray, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+          Start-Sleep 1
+          Close
+          Expect 'window hidden after the taskbar is announced' (-not $p.HasExited -and -not [W]::IsWindowVisible($h))
+          Expect 'icon window still there' ([W]::Tray() -eq $tray)
+          # WM_CONTEXTMENU at 600,400.
+          [W]::PostMessageW($tray, 0x8001, [IntPtr]((400 -shl 16) -bor 600), [IntPtr]0x1007B) | Out-Null
+          Start-Sleep 2; Shot '21-icon-menu'
+          Expect 'still running with the menu open' (-not $p.HasExited)
+          [System.Windows.Forms.SendKeys]::SendWait('{UP}{ENTER}')
+          Expect 'quits from the icon menu' ($p.WaitForExit(20000))
+          Shot '22-quit'
           if (-not $p.HasExited) { $p.Kill() }
           # Record what the app wrote, for diagnosing save failures.
           $profileDir = Join-Path $env:XDG_CONFIG_HOME 'course2md'
@@ -117,6 +170,7 @@ jobs:
             Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 400 |
             Set-Content (Join-Path $out 'profile-files.txt')
           Copy-Item -Recurse -Force $profileDir (Join-Path $out 'profile') -ErrorAction SilentlyContinue
+          if ($failures) { throw "failed: $($failures -join '; ')" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

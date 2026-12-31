@@ -67,6 +67,36 @@ pub struct LlmSettings {
     /// Sends per AI request, the first included, when `auto_retry` is on.
     #[serde(skip_serializing_if = "is_default_retry_attempts")]
     pub retry_attempts: u32,
+    /// Services that take over, in order, when the one before cannot go on: it limits
+    /// requests, refuses the key, or does not answer after its retries. They are no
+    /// part of what a task is (its identity leaves them out).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub backups: Vec<BackupService>,
+}
+
+/// A service that takes over from the chosen one. It is asked for the same work.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BackupService {
+    pub provider: LlmProvider,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    /// It reads images: proofreading with screenshots sends them to it as well.
+    /// Otherwise it gets the text alone.
+    pub vision: bool,
+}
+
+impl std::fmt::Debug for BackupService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupService")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &crate::config::Redacted(&self.api_key))
+            .field("model", &self.model)
+            .field("vision", &self.vision)
+            .finish()
+    }
 }
 
 /// AI requests are retried automatically unless the person turns it off.
@@ -99,6 +129,7 @@ impl std::fmt::Debug for LlmSettings {
             .field("concurrency", &self.concurrency)
             .field("auto_retry", &self.auto_retry)
             .field("retry_attempts", &self.retry_attempts)
+            .field("backups", &self.backups)
             .finish()
     }
 }
@@ -119,6 +150,7 @@ impl Default for LlmSettings {
             concurrency: DEFAULT_CONCURRENCY,
             auto_retry: DEFAULT_AUTO_RETRY,
             retry_attempts: DEFAULT_RETRY_ATTEMPTS,
+            backups: Vec::new(),
         }
     }
 }
@@ -127,6 +159,23 @@ impl LlmSettings {
     /// Whether any requested step sends text to the AI service.
     pub fn uses_service(&self) -> bool {
         self.enabled || self.summarize || self.translation_target().is_some()
+    }
+
+    /// The settings each service is asked with: the chosen one, then its backups.
+    pub fn services(&self) -> Vec<Self> {
+        let chosen = Self {
+            backups: Vec::new(),
+            ..self.clone()
+        };
+        let backups = self.backups.iter().map(|backup| Self {
+            provider: backup.provider,
+            base_url: backup.base_url.clone(),
+            api_key: backup.api_key.clone(),
+            model: backup.model.clone(),
+            vision: self.vision && backup.vision,
+            ..chosen.clone()
+        });
+        std::iter::once(chosen.clone()).chain(backups).collect()
     }
 
     /// The configured bilingual target, normalized when it matches a built-in target.
@@ -141,7 +190,7 @@ const DEFAULT_CONCURRENCY: usize = 8;
 
 #[cfg(test)]
 mod tests {
-    use super::LlmProvider;
+    use super::{BackupService, LlmProvider, LlmSettings};
 
     #[test]
     fn providers_show_their_names_and_keep_their_file_form() {
@@ -154,5 +203,49 @@ mod tests {
             serde_json::to_string(&LlmProvider::OpenAiCompatible).unwrap(),
             r#""open-ai-compatible""#
         );
+    }
+
+    #[test]
+    fn backups_take_the_work_but_not_the_chosen_services_address() {
+        let settings = LlmSettings {
+            enabled: true,
+            vision: true,
+            base_url: "https://a.example/v1".into(),
+            api_key: "key-a".into(),
+            model: "a".into(),
+            translate: Some("en".into()),
+            backups: vec![
+                BackupService {
+                    base_url: "https://b.example/v1".into(),
+                    api_key: "key-b".into(),
+                    model: "b".into(),
+                    ..Default::default()
+                },
+                BackupService {
+                    provider: LlmProvider::Codex,
+                    model: "c".into(),
+                    vision: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let [a, b, c] = settings.services().try_into().unwrap();
+        assert_eq!((a.model.as_str(), a.vision), ("a", true));
+        assert_eq!((b.model.as_str(), b.vision), ("b", false));
+        assert_eq!(
+            (b.api_key.as_str(), b.translate),
+            ("key-b", Some("en".into()))
+        );
+        assert_eq!((c.provider, c.vision), (LlmProvider::Codex, true));
+        assert!(c.base_url.is_empty() && c.api_key.is_empty());
+        let shown = format!("{settings:?}");
+        assert!(
+            !shown.contains("key-a") && !shown.contains("key-b"),
+            "{shown}"
+        );
+        // Files without backups stay as earlier versions wrote them.
+        let plain = serde_json::to_string(&LlmSettings::default()).unwrap();
+        assert!(!plain.contains("backups"));
     }
 }

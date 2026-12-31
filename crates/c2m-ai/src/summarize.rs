@@ -33,6 +33,15 @@ fn system_prompt() -> String {
     format!("{SYSTEM_PROMPT} {}", llm::MATH_RULE)
 }
 
+/// The same summary request as versions up to 3.0.3 sent it, without the note about the
+/// video's language.
+pub(crate) fn former_bodies(body: &serde_json::Value) -> Vec<serde_json::Value> {
+    llm::LanguageNote::SUMMARY
+        .remove(body, &system_prompt())
+        .into_iter()
+        .collect()
+}
+
 fn build_transcript(events: &[TranscriptEvent]) -> String {
     events
         .iter()
@@ -102,27 +111,32 @@ pub(crate) fn parse_summary(content: &str) -> Option<Summary> {
 
 /// One requested summary scope. A protocol failure is retained, never hidden by another paid request.
 fn request_summary(
-    chat: &llm::Chat<'_>,
-    s: &LlmSettings,
+    services: &llm::Services<'_>,
+    language: Option<&str>,
     user: &str,
     description: &str,
 ) -> Result<(String, bool)> {
-    let body = crate::provider::chat_body(s, &system_prompt(), user, llm::CHAT_MAX_TOKENS);
-    chat.send(
-        &body,
-        description,
-        crate::provider::Delivery::default(),
-        false,
-        &|content, _| {
-            anyhow::ensure!(
-                parse_summary(content).is_some(),
-                tr!("服务返回的摘要结构无效 / Invalid summary structure")
-            );
-            Ok(())
-        },
-    )
-    .map(|answer| (answer.content, !answer.replayed))
-    .context(tr!("生成摘要请求失败 / Summary request failed"))
+    let system = llm::LanguageNote::SUMMARY.add(&system_prompt(), language);
+    let ask = |chat: &llm::Chat<'_>| {
+        let body = crate::provider::chat_body(chat.settings, &system, user, llm::CHAT_MAX_TOKENS);
+        chat.send(
+            &body,
+            description,
+            crate::provider::Delivery::default(),
+            false,
+            &|content, _| {
+                anyhow::ensure!(
+                    parse_summary(content).is_some(),
+                    tr!("服务返回的摘要结构无效 / Invalid summary structure")
+                );
+                Ok(())
+            },
+        )
+    };
+    services
+        .ask(ask, |_| true)
+        .map(|answer| (answer.content, !answer.replayed))
+        .context(tr!("生成摘要请求失败 / Summary request failed"))
 }
 
 /// Show the actionable cause once. Provider bodies never reach these errors;
@@ -200,7 +214,9 @@ fn summarize_blocking(
     ctx: &str,
     control: &crate::dispatch::TaskControl,
 ) -> Result<Summary> {
-    let chat = llm::Chat::new(s, llm::Purpose::Summary, control);
+    let settings = s.services();
+    let services = llm::Services::new(&settings, llm::Purpose::Summary, control);
+    let language = crate::language::detect_spoken(events.iter().map(|event| event.text.as_str()));
     let invalid = || tr!("服务返回的摘要结构无效 / Invalid summary response");
     let range = |chunk: &[TranscriptEvent]| {
         let edge = |event: Option<&TranscriptEvent>, at: fn(&TranscriptEvent) -> f64| {
@@ -215,7 +231,7 @@ fn summarize_blocking(
     };
     let summary_of = |chunk: &[TranscriptEvent], description: &str| -> Result<(Summary, bool)> {
         let user = user_prompt(&format!("{ctx}{}", build_transcript(chunk)));
-        let (content, sent) = request_summary(&chat, s, &user, description)?;
+        let (content, sent) = request_summary(&services, language, &user, description)?;
         let summary = parse_summary(&content).context(invalid())?;
         Ok((summary, sent))
     };
@@ -307,8 +323,8 @@ fn summarize_blocking(
         input.push('\n');
     }
     let (combined, _) = request_summary(
-        &chat,
-        s,
+        &services,
+        language,
         &format!(
             "以下是各分段的摘要（时间已按原视频绝对秒数标注）：\n\n{input}\n\n\
 请合并为整个视频的最终摘要，输出 JSON：{{\"tldr\": \"不超过150字的一句话概述\", \
@@ -325,6 +341,19 @@ fn summarize_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_asked_in_the_language_of_the_video() {
+        let system = system_prompt();
+        let english = llm::LanguageNote::SUMMARY.add(&system, Some("en"));
+        assert!(english.starts_with(&system) && english.contains("English"));
+        let body = |system: &str| {
+            let s = LlmSettings::default();
+            crate::provider::chat_body(&s, system, "text", llm::CHAT_MAX_TOKENS)
+        };
+        assert_eq!(former_bodies(&body(&english)), [body(&system)]);
+        assert!(former_bodies(&body(&system)).is_empty());
+    }
 
     #[test]
     fn parse_summary_tolerates_fences_and_trailing_commas() {

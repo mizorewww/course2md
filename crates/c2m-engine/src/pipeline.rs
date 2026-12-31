@@ -25,8 +25,6 @@ const TASK_ID_PREFIX_LEN: usize = 24;
 const STEM_MAX_CHARS: usize = 40;
 /// Screenshot checkpoint files are digest-verified across this many parallel lanes.
 const FRAME_DIGEST_LANES: usize = 4;
-/// How much transcript the language guess reads.
-const LANGUAGE_SAMPLE_CHARS: usize = 4000;
 
 /// One message for an empty screenshot result.
 const NO_SCREENSHOTS: &str = "未提取到截图";
@@ -312,6 +310,9 @@ enum TranscriptOrigin {
 struct TranscriptCache {
     source: TranscriptOrigin,
     events: Vec<timeline::TranscriptEvent>,
+    /// A task begun by an earlier version finishes with the paragraphs it began with.
+    #[serde(default)]
+    cuts: timeline::Cuts,
 }
 
 /// Where cloud credentials come from: the CLI may read the environment; a desktop task
@@ -585,7 +586,8 @@ impl Task<'_> {
                 cache
             }
             Ok(_) => {
-                self.save_timeline(&frames, &[]).await?;
+                self.save_timeline(&frames, &[], timeline::Cuts::Sentences)
+                    .await?;
                 anyhow::bail!(tr!(
                     "没有获得可读文字；已保留可用截图 / No readable transcript; available screenshots were retained"
                 ));
@@ -598,13 +600,16 @@ impl Task<'_> {
                         );
                         Vec::new()
                     });
-                self.save_timeline(&frames, &completed).await?;
+                self.save_timeline(&frames, &completed, timeline::Cuts::Sentences)
+                    .await?;
                 return Err(error);
             }
         };
-        self.save_timeline(&frames, &transcript.events).await?;
-        let mut sections = build_sections(frames, transcript.events, meta.duration);
-        timeline::coalesce_sections(&mut sections);
+        let cuts = transcript.cuts;
+        self.save_timeline(&frames, &transcript.events, cuts)
+            .await?;
+        let mut sections = build_sections(frames, transcript.events, meta.duration, cuts);
+        timeline::coalesce_sections(&mut sections, cuts);
         let (sections, summary) = self.enrich(sections, meta, &mut outcomes).await?;
         job.control.check()?;
         progress::start(Stage::Render);
@@ -763,7 +768,12 @@ impl Task<'_> {
             let (frames, screenshots) = frames_outcome(self.cached_frames(&media_path).await);
             if !frames.is_empty() {
                 let speech = all_speech(&document.sections);
-                document.sections = timeline::merge(frames, speech, document.meta.duration);
+                document.sections = timeline::merge(
+                    frames,
+                    speech,
+                    document.meta.duration,
+                    timeline::Cuts::Sentences,
+                );
                 outcomes.screenshots = screenshots;
                 new_screenshots = true;
             } else if components.len() == 1 {
@@ -781,15 +791,7 @@ impl Task<'_> {
             // The original complete transcript is a verified note asset. Rebuild the
             // original batches (including entries an earlier successful polish removed).
             if base_dir.join("timeline.jsonl").is_file() {
-                let mut speech = Vec::new();
-                for line in std::fs::read_to_string(base_dir.join("timeline.jsonl"))?
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                {
-                    if let timeline::TimelineEvent::Speech(event) = serde_json::from_str(line)? {
-                        speech.push(event);
-                    }
-                }
+                let (speech, cuts) = timeline::read_speech(&base_dir.join("timeline.jsonl"))?;
                 execution::validate_events(&speech)?;
                 let frames = document
                     .sections
@@ -800,8 +802,8 @@ impl Task<'_> {
                         image: section.image.clone(),
                     })
                     .collect::<Vec<_>>();
-                document.sections = build_sections(frames, speech, document.meta.duration);
-                timeline::coalesce_sections(&mut document.sections);
+                document.sections = build_sections(frames, speech, document.meta.duration, cuts);
+                timeline::coalesce_sections(&mut document.sections, cuts);
             } else {
                 for event in document
                     .sections
@@ -1221,9 +1223,13 @@ impl Task<'_> {
     ) -> Result<TranscriptCache> {
         let job = self.job;
         let cache_path = job.dir.join("transcript.json");
-        let cache = match cached_transcript(&cache_path)?
-            .or_else(|| selected.map(|(events, source)| TranscriptCache { source, events }))
-        {
+        let cache = match cached_transcript(&cache_path)?.or_else(|| {
+            selected.map(|(events, source)| TranscriptCache {
+                source,
+                events,
+                cuts: timeline::Cuts::Sentences,
+            })
+        }) {
             Some(cache) => cache,
             None => {
                 progress::start(Stage::Audio);
@@ -1247,6 +1253,7 @@ impl Task<'_> {
                 TranscriptCache {
                     source: TranscriptOrigin::Asr,
                     events,
+                    cuts: timeline::Cuts::Sentences,
                 }
             }
         };
@@ -1289,9 +1296,10 @@ impl Task<'_> {
         &self,
         frames: &[timeline::FrameEvent],
         events: &[timeline::TranscriptEvent],
+        cuts: timeline::Cuts,
     ) -> Result<()> {
         let (path, frames, events) = (self.job.timeline_path(), frames.to_vec(), events.to_vec());
-        blocking(move || timeline::write_jsonl(&path, &frames, &events)).await
+        blocking(move || timeline::write_jsonl(&path, &frames, &events, cuts)).await
     }
 
     async fn cached_frames(&self, media: &Path) -> Result<Vec<timeline::FrameEvent>> {
@@ -1377,15 +1385,12 @@ impl Task<'_> {
         language: &str,
         outcomes: &mut Outcomes,
     ) -> Result<Vec<timeline::Section>> {
-        let mut sample = String::new();
-        for event in sections.iter().flat_map(|section| &section.speech) {
-            if sample.len() >= LANGUAGE_SAMPLE_CHARS {
-                break;
-            }
-            sample.push_str(&event.text);
-            sample.push(' ');
-        }
-        let detected = crate::language::detect(&sample);
+        let detected = crate::language::detect_spoken(
+            sections
+                .iter()
+                .flat_map(|section| &section.speech)
+                .map(|event| event.text.as_str()),
+        );
         if crate::language::already_in(detected, language) {
             tracing::info!(
                 language,
@@ -1572,6 +1577,7 @@ fn build_sections(
     frames: Vec<timeline::FrameEvent>,
     speech: Vec<timeline::TranscriptEvent>,
     duration: f64,
+    cuts: timeline::Cuts,
 ) -> Vec<timeline::Section> {
     if frames.is_empty() {
         vec![timeline::Section {
@@ -1581,7 +1587,7 @@ fn build_sections(
             speech,
         }]
     } else {
-        timeline::merge(frames, speech, duration)
+        timeline::merge(frames, speech, duration, cuts)
     }
 }
 
@@ -1887,6 +1893,7 @@ mod tests {
         let empty = super::TranscriptCache {
             source: super::TranscriptOrigin::Asr,
             events: vec![ev(""), ev("  ")],
+            cuts: Default::default(),
         };
         std::fs::write(&path, serde_json::to_vec(&empty).unwrap()).unwrap();
         assert!(super::cached_transcript(&path).unwrap().is_none());
@@ -1896,6 +1903,7 @@ mod tests {
         let good = super::TranscriptCache {
             source: super::TranscriptOrigin::Asr,
             events: vec![ev("你好")],
+            cuts: Default::default(),
         };
         std::fs::write(&path, serde_json::to_vec(&good).unwrap()).unwrap();
         assert!(super::cached_transcript(&path).unwrap().is_some());

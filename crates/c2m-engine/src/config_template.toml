@@ -78,3 +78,11 @@ enabled = {llm.enabled}
 # 双语笔记的目标语言（zh-Hans、zh-Hant、en、ja、ko、fr、de、es）；已是该语言时不翻译
 # Bilingual notes: target language; skipped when the text is already in it
 #translate = "en"
+# 备用服务：上面的服务限流、额度用完或无法连接时，按顺序改用它们完成剩下的部分
+# Backup services: when the one above is rate limited, out of credit or unreachable, the rest goes to these, in order
+# [[llm.backups]]
+#   base_url = "https://api.example.com/v1"
+#   api_key = ""
+#   model = ""
+#   能读图时设为 true，校对会附带截图 / true if it reads images: proofreading then sends it the slides too
+#   vision = false

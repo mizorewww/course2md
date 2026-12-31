@@ -85,6 +85,7 @@ smart_display
 sms
 subtitles
 summarize
+swap_vert
 task
 tune
 tv

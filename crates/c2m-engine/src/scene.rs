@@ -56,6 +56,7 @@ pub async fn run(
         job.frames_dir(),
     );
     let (control, mode) = (job.control.clone(), cfg.slide_mode);
+    let (out_dir, similarity, roi) = (job.dir.clone(), params.similarity, params.roi);
     // The pipeline drops this future to stop early; the blocking work must follow.
     let abandoned = AbandonOnDrop::default();
     let stop = abandoned.0.clone();
@@ -98,18 +99,27 @@ pub async fn run(
         "截图任务异常终止 / Slide extraction stopped unexpectedly"
     ))?
     .map_err(|error| error_text(error, &job.control))?;
-    tracing::info!(
-        frames = slides.len(),
-        secs = format_args!("{:.1}", t0.elapsed().as_secs_f64()),
-        "slides extracted"
-    );
-    Ok(slides
+    let frames = slides
         .into_iter()
         .map(|slide| FrameEvent {
             t: slide.onset,
             image: format!("frames/{}", slide.file_name),
         })
-        .collect())
+        .collect();
+    let control = job.control.clone();
+    let frames = tokio::task::spawn_blocking(move || {
+        crate::blank::without_black(frames, &out_dir, similarity, roi, &control)
+    })
+    .await
+    .context(crate::tr!(
+        "截图任务异常终止 / Slide extraction stopped unexpectedly"
+    ))??;
+    tracing::info!(
+        frames = frames.len(),
+        secs = format_args!("{:.1}", t0.elapsed().as_secs_f64()),
+        "slides extracted"
+    );
+    Ok(frames)
 }
 
 #[derive(Default)]

@@ -256,6 +256,7 @@ impl Redactions {
         Self(
             [&request.config.llm.api_key, &request.config.asr_api.api_key]
                 .into_iter()
+                .chain(request.config.llm.backups.iter().map(|b| &b.api_key))
                 .filter(|key| !key.is_empty())
                 .cloned()
                 .collect(),

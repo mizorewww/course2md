@@ -82,6 +82,81 @@ pub fn already_in(detected: Option<&str>, target_lang: &str) -> bool {
     family(detected).eq_ignore_ascii_case(family(canonical))
 }
 
+/// A transcript is judged by samples spread over it, since its opening may be in another
+/// language: this many, or one for each so many characters of a short one.
+const SAMPLES: usize = 10;
+const CHARS_PER_SAMPLE: usize = 500;
+/// How much a sample is at most.
+const SAMPLE_CHARS: usize = 1000;
+/// A passage in which two languages are about even.
+const MIXED: &str = "mixed";
+
+/// The language a transcript is spoken in, given its pieces in order; `None` when it
+/// is mixed: one passage in five is in another, or it changes within passages.
+pub fn detect_spoken<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
+    let mut text = String::new();
+    for piece in texts {
+        text.push_str(piece);
+        text.push(' ');
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let count = (chars.len() / CHARS_PER_SAMPLE).clamp(1, SAMPLES);
+    let samples: Vec<String> = (0..count)
+        .map(|index| {
+            let from = chars.len() * index / count;
+            let to = (chars.len() * (index + 1) / count).min(from + SAMPLE_CHARS);
+            chars[from..to].iter().collect()
+        })
+        .collect();
+    let found: Vec<&'static str> = samples
+        .iter()
+        .filter_map(|sample| detect_passage(sample))
+        .collect();
+    let most = found.iter().copied().max_by_key(|code| {
+        let same = found.iter().filter(|other| family(other) == family(code));
+        same.count()
+    })?;
+    let same = found
+        .iter()
+        .filter(|other| family(other) == family(most))
+        .count();
+    // Passages that say nothing (names, numbers) speak neither for nor against it.
+    if most == MIXED || same * 5 <= found.len() * 4 || same * 2 < count {
+        return None;
+    }
+    // Which Chinese it is shows better in all of it than in one passage.
+    Some(if family(most) == "zh" {
+        detect_chinese_script(&samples.concat())
+    } else {
+        most
+    })
+}
+
+/// The language of one passage. A lecture in Chinese, Japanese or Korean may have more
+/// Latin letters than characters of its own, all of them terms: those are weighed by
+/// words, each about as long to say as two characters, and left out of the judgement
+/// when they are the smaller part.
+fn detect_passage(text: &str) -> Option<&'static str> {
+    let own = text
+        .chars()
+        .filter(|c| {
+            matches!(u32::from(*c),
+                0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af)
+        })
+        .count();
+    let words = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| word.len() > 1)
+        .count();
+    if own >= words * 2 {
+        detect(&text.replace(|c: char| c.is_ascii_alphabetic(), " "))
+    } else if own * 10 > words {
+        Some(MIXED)
+    } else {
+        detect(text)
+    }
+}
+
 /// Minimum letters before a guess is trusted.
 const MIN_LETTERS: usize = 40;
 
@@ -132,6 +207,41 @@ pub fn detect(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transcript_is_judged_by_all_of_it() {
+        let english = "So today we are going to talk about the most important idea in this course, \
+                       and that is what we call the eigenvalues of a matrix. ";
+        let chinese = "今天我们来讲一下线性代数里面最重要的概念，也就是矩阵的特征值和特征向量。";
+        let judge = |parts: &[(&str, usize)]| {
+            let pieces = parts
+                .iter()
+                .flat_map(|(text, times)| std::iter::repeat_n(*text, *times));
+            detect_spoken(pieces)
+        };
+        assert_eq!(judge(&[(english, 1)]), Some("en"));
+        assert_eq!(judge(&[(english, 200)]), Some("en"));
+        assert_eq!(judge(&[(chinese, 200)]), Some("zh-Hans"));
+        // A few words in another language are no other language.
+        assert_eq!(
+            judge(&[(english, 100), (chinese, 4), (english, 100)]),
+            Some("en")
+        );
+        assert_eq!(judge(&[(english, 3), (chinese, 200)]), Some("zh-Hans"));
+        // An introduction, a guest or a second half in another is.
+        assert_ne!(judge(&[(english, 12), (chinese, 60)]), Some("en"));
+        assert_eq!(judge(&[(english, 40), (chinese, 100)]), None);
+        assert_eq!(judge(&[(chinese, 100), (english, 40)]), None);
+        // Also in a short video, the shorter part first.
+        assert_eq!(judge(&[(chinese, 3), (english, 9)]), None);
+        assert_eq!(judge(&[(chinese, 10), (english, 7)]), None);
+        // Terms are not a language, however many letters they have.
+        let programming = "我们用 useState 这个 hook 来管理 component 的 state，然后在 useEffect 里面发送 \
+                           request，拿到 response 以后再更新 state 重新 render。";
+        assert_eq!(judge(&[(programming, 100)]), Some("zh-Hans"));
+        assert_eq!(judge(&[("42 3.14", 500)]), None);
+        assert_eq!(judge(&[]), None);
+    }
 
     #[test]
     fn scripts_and_function_words_identify_the_language() {

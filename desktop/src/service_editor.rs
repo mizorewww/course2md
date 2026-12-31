@@ -172,13 +172,146 @@ impl Desktop {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let failure = self
-            .settings_ui
-            .failures
-            .get(&PreferenceGroup::Services)
-            .cloned();
+        let failure = self.service_choice_failure(false);
         ui::Field::menu(format!("default-service-{index}"), label, name, menu)
             .hint(failure.unwrap_or(hint))
+    }
+
+    /// The services that take over from the default AI service, as a row of the
+    /// generation page. There is nothing to back up before a default is chosen.
+    pub(super) fn backup_services_field(&self, cx: &mut Context<Self>) -> Option<ui::Field> {
+        let default = self.preferences.default_refs().llm?;
+        let default = self.preferences.version(&default)?.service_id.clone();
+        let backups = self.preferences.backup_services();
+        let items = self
+            .preferences
+            .latest_versions()
+            .into_values()
+            .filter(|version| {
+                version.config.protocol.purpose() == ServicePurpose::Ai
+                    && version.service_id != default
+                    && !self
+                        .preferences
+                        .service_retired_in_snapshot(&version.service_id)
+            })
+            .map(|version| {
+                let position = backups.iter().position(|backup| backup.id == version.id);
+                let id = version.id.clone();
+                let item = MaterialMenuItem::new(version.config.name.clone());
+                match position.filter(|_| backups.len() > 1) {
+                    Some(position) => item.trailing_text((position + 1).to_string()),
+                    None => item,
+                }
+                .supporting_text(format!(
+                    "{} · {}",
+                    version.config.protocol.choice_label(),
+                    version.config.model
+                ))
+                .leading(Icon::from(service_form::protocol_icon(
+                    version.config.protocol,
+                )))
+                .selected(position.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_backup_service(&id, position.is_none(), cx)
+                }))
+            })
+            .collect::<Vec<_>>();
+        let manage = MaterialMenuItem::new(course2md::tr!("添加或管理 AI 服务…"))
+            .leading(Icon::from(symbols::add()))
+            .on_click(cx.listener(|this, _, window, cx| this.manage_services(window, cx)));
+        let mut menu = MaterialMenu::new("backup-service-items").width(400.);
+        if !items.is_empty() {
+            menu = menu.group(
+                MenuGroup::new()
+                    .label(course2md::tr!("按选择的先后顺序接替"))
+                    .items(items),
+            );
+        }
+        let names: Vec<_> = backups
+            .iter()
+            .map(|version| version.config.name.as_str())
+            .collect();
+        let mut hint = vec![if backups.is_empty() {
+            course2md::tr!("AI 服务限流、额度用完或无法连接时，由备用服务完成剩下的部分").to_owned()
+        } else {
+            course2md::tr!("AI 服务限流、额度用完或无法连接时接替").to_owned()
+        }];
+        let generation = self.preferences.generation();
+        let screenshots = generation.ai.enabled && generation.ai.vision;
+        if !backups.is_empty() {
+            // As beside the AI service: what leaves the machine.
+            let sees = |version: &ServiceVersion| self.preferences.reads_images(&version.config);
+            hint.push(
+                if screenshots && backups.iter().any(sees) {
+                    course2md::tr!("剩下的文字及对应截图会发送给备用服务")
+                } else {
+                    course2md::tr!("剩下的文字会发送给备用服务")
+                }
+                .to_owned(),
+            );
+        }
+        if screenshots {
+            let text_only: Vec<_> = backups
+                .iter()
+                .filter(|version| !self.preferences.reads_images(&version.config))
+                .map(|version| version.config.name.as_str())
+                .collect();
+            if !text_only.is_empty() {
+                hint.push(course2md::tr!(
+                    "只发送文字：{}（未通过「{}」测试）",
+                    text_only.join(course2md::tr!("、")),
+                    TestKind::Vision.label()
+                ));
+            }
+        }
+        Some(
+            ui::Field::menu(
+                "backup-services",
+                course2md::tr!("备用 AI 服务"),
+                if names.is_empty() {
+                    course2md::tr!("未设置").to_owned()
+                } else {
+                    names.join(" → ")
+                },
+                menu.group(MenuGroup::new().item(manage)),
+            )
+            .hint(
+                self.service_choice_failure(true)
+                    .unwrap_or_else(|| hint.join(" · ")),
+            ),
+        )
+    }
+
+    pub(super) fn set_backup_service(
+        &mut self,
+        version_id: &str,
+        backup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self.preferences.set_backup_service(version_id, backup) {
+            Ok(()) => {
+                self.clear_settings_failure(PreferenceGroup::Services);
+                self.invalidate_service_dependent_plan();
+            }
+            Err(error) => {
+                self.set_settings_failure(
+                    PreferenceGroup::Services,
+                    course2md::tr!("服务选择尚未保存：{}", format!("{error:#}")),
+                );
+                self.settings_ui.backup_choice_failed = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// What kept a service choice from being saved, for the row it was made in: the
+    /// backups' or the default services'.
+    fn service_choice_failure(&self, backups: bool) -> Option<String> {
+        self.settings_ui
+            .failures
+            .get(&PreferenceGroup::Services)
+            .filter(|_| self.settings_ui.backup_choice_failed == backups)
+            .cloned()
     }
 
     /// The services list is where services are added, tested and removed.

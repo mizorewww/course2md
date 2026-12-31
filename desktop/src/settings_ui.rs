@@ -114,6 +114,8 @@ pub(crate) struct State {
     /// The last failed save of each group, and what lies behind it.
     failures: BTreeMap<PreferenceGroup, String>,
     failure_details: BTreeMap<PreferenceGroup, String>,
+    /// The services' failure is about the choice of backups.
+    backup_choice_failed: bool,
     expanded_feedback: BTreeSet<PreferenceGroup>,
     pub(crate) pending_generation: Option<GenerationPreferences>,
     pub(crate) pending_application: Option<ApplicationPreferences>,
@@ -211,6 +213,7 @@ impl State {
             category_menu_open: false,
             failures: BTreeMap::new(),
             failure_details: BTreeMap::new(),
+            backup_choice_failed: false,
             expanded_feedback: Default::default(),
             pending_generation: None,
             pending_application: None,
@@ -415,6 +418,7 @@ impl SettingsTab {
                 course2md::tr!("在开头生成摘要"),
                 course2md::tr!("校对时附带对应截图"),
                 course2md::tr!("双语翻译"),
+                course2md::tr!("备用 AI 服务"),
                 course2md::tr!("自定义校对规则"),
                 course2md::tr!("保存与导出"),
                 course2md::tr!("保存位置"),
@@ -1299,6 +1303,15 @@ impl Desktop {
         .and_then(|id| self.preferences.version(id))
         .filter(|default| default.service_id == version.service_id);
         let is_default = default_version.is_some_and(|default| default.id == version.id);
+        // Backups stand behind a default AI service, which is not its own backup.
+        let backup =
+            (purpose == ServicePurpose::Ai && defaults.llm.is_some() && default_version.is_none())
+                .then(|| {
+                    self.preferences
+                        .backup_services()
+                        .iter()
+                        .any(|backup| backup.id == version.id)
+                });
         let tests = self.service_tests(version);
         let mut detail = vec![protocol.choice_label().to_owned()];
         let host = version.config.host();
@@ -1337,8 +1350,10 @@ impl Desktop {
         let mut status = vec![self.service_status(version, &tests)];
         if is_default {
             status.insert(0, (StatusKind::Tonal, course2md::tr!("默认")));
+        } else if backup == Some(true) {
+            status.insert(0, (StatusKind::Tonal, course2md::tr!("备用")));
         }
-        let actions = self.service_actions(version, is_default, cx);
+        let actions = self.service_actions(version, is_default, backup, cx);
         let menu = CommandsButton {
             id: ElementId::Name(format!("service-actions-{id}").into()),
             label: course2md::tr!("服务操作").into(),
@@ -1392,6 +1407,7 @@ impl Desktop {
         &self,
         version: &ServiceVersion,
         is_default: bool,
+        backup: Option<bool>,
         cx: &mut Context<Self>,
     ) -> Vec<Command> {
         let desktop = cx.weak_entity();
@@ -1431,9 +1447,24 @@ impl Desktop {
                     this.confirm_default_service(default_id.clone(), window, cx)
                 },
             )
-            .disabled(is_default)
-            .ends_group(),
+            .disabled(is_default),
         ];
+        if let Some(is_backup) = backup {
+            let id = version.id.clone();
+            actions.push(Command::new(
+                if is_backup {
+                    course2md::tr!("不再作为备用服务")
+                } else {
+                    course2md::tr!("设为备用服务")
+                },
+                symbols::swap_vert(),
+                &desktop,
+                move |this, _, cx| this.set_backup_service(&id, !is_backup, cx),
+            ));
+        }
+        if let Some(last) = actions.pop() {
+            actions.push(last.ends_group());
+        }
         if version.config.protocol == ServiceProtocol::CodexResponses
             && matches!(
                 self.codex.status,
@@ -1645,6 +1676,7 @@ impl Desktop {
     /// Records why a group's save failed; it shows until the next save succeeds.
     pub(crate) fn set_settings_failure(&mut self, group: PreferenceGroup, message: String) {
         self.settings_ui.failure_details.remove(&group);
+        self.settings_ui.backup_choice_failed = false;
         self.settings_ui.failures.insert(group, message);
     }
     pub(crate) fn clear_settings_failure(&mut self, group: PreferenceGroup) {
