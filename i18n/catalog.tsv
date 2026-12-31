@@ -2197,3 +2197,6 @@ AI 服务限流、额度用完或无法连接时接替	AI 服务限流、额度�
 设为备用服务	设为备用服务	Use as backup	設為備用服務	予備のサービスにする
 不再作为备用服务	不再作为备用服务	Stop using as backup	不再作為備用服務	予備のサービスから外す
 只发送文字：{}（未通过「{}」测试）	只发送文字：{}（未通过「{}」测试）	Text only: {} (the “{}” test has not passed)	只傳送文字：{}（未通過「{}」測試）	テキストのみ送信: {}（「{}」のテストに未合格）
+打开 course2md	打开 course2md	Open course2md	開啟 course2md	course2md を開く
+course2md 仍在运行	course2md 仍在运行	course2md is still running	course2md 仍在執行	course2md は実行中です
+任务会继续。点击通知区域的图标可重新打开窗口，右键点击可退出。	任务会继续。点击通知区域的图标可重新打开窗口，右键点击可退出。	Tasks continue. Click the icon in the notification area to open the window again, or right-click it to quit.	任務會繼續。點選通知區域的圖示可重新開啟視窗，按右鍵可結束。	タスクは続行されます。通知領域のアイコンをクリックするとウィンドウを再び開き、右クリックで終了できます。

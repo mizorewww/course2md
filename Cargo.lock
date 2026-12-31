@@ -1677,10 +1677,12 @@ dependencies = [
  "gpui-kit-material",
  "image",
  "libc",
+ "raw-window-handle",
  "serde_json",
  "smol",
  "tempfile",
  "url",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -298,6 +298,10 @@ pub struct ApplicationPreferences {
     pub appearance: gpui_kit_material_color::ThemePreferences,
     /// Interface language; `System` follows the operating system at launch.
     pub language: InterfaceLanguage,
+    /// The app has said that closing its window leaves it running in the notification
+    /// area (Windows).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub close_explained: bool,
 }
 
 impl Default for ApplicationPreferences {
@@ -306,6 +310,7 @@ impl Default for ApplicationPreferences {
             font_scale: 1.0,
             appearance: Default::default(),
             language: InterfaceLanguage::default(),
+            close_explained: false,
             desktop: DesktopSettings {
                 system_titlebar: true,
                 setup_completed: false,
