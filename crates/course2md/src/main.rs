@@ -455,6 +455,7 @@ fn run(cli: Cli, no_args: bool) -> anyhow::Result<()> {
                 cfg.asr_api.api_key.clear();
             }
             let path = settings::save(&cfg)?;
+            settings::clear_keys_from_backup(args.asr)?;
             if cleared.is_empty() {
                 println_tr!(
                     "没有需要清除的 API 配置 / No saved API settings to clear: {}",

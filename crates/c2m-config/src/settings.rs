@@ -29,7 +29,7 @@ pub struct Defaults {
     pub keep_video: Option<bool>,
     pub no_download: Option<bool>,
     pub resume: Option<bool>,
-    /// GPU 卸载层数（llama-server -ngl，0-99；仅 gpu 后端生效）
+    /// GPU 卸载层数（llama-server -ngl，0–999；仅 gpu 后端生效）
     pub gpu_layers: Option<u32>,
     /// 是否把多模态 projector（mmproj）卸载到 GPU
     pub mmproj_offload: Option<bool>,
@@ -195,8 +195,142 @@ pub fn write_config(bytes: &[u8]) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Blanks the AI keys, and with `asr` the speech key, in the copy [`write_config`] keeps
+/// of the file before the last save, so that a key the person removed is not left there.
+/// The rest stays as it was written.
+pub fn clear_keys_from_backup(asr: bool) -> Result<()> {
+    let bak = config_path().with_extension("toml.bak");
+    if !bak.is_file() {
+        return Ok(());
+    }
+    let cleared = std::fs::read_to_string(&bak)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| {
+            let cleared = without_keys(&text, asr)?;
+            if cleared != text {
+                crate::fsio::atomic_write(&bak, cleared.as_bytes())?;
+            }
+            Ok(())
+        });
+    cleared.with_context(|| {
+        format!(
+            "无法清除配置备份中的密钥，请删除该文件 / Could not clear the keys in the configuration backup; delete this file: {}",
+            bak.display()
+        )
+    })
+}
+
+/// `text` with its keys blanked by position: the same words elsewhere are other settings.
+fn without_keys(text: &str, asr: bool) -> Result<String> {
+    use toml::de::{DeTable, DeValue};
+    type Value<'a> = toml::Spanned<DeValue<'a>>;
+
+    /// A comment naming a key shorter than this is more likely about something else.
+    const SHORTEST_KEY: usize = 8;
+
+    fn table<'t, 'a>(value: Option<&'t Value<'a>>) -> Option<&'t DeTable<'a>> {
+        match value?.get_ref() {
+            DeValue::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+    fn strings(table: &DeTable<'_>, spans: &mut Vec<std::ops::Range<usize>>) {
+        fn visit(value: &Value<'_>, spans: &mut Vec<std::ops::Range<usize>>) {
+            match value.get_ref() {
+                DeValue::String(_) => spans.push(value.span()),
+                DeValue::Array(items) => items.iter().for_each(|item| visit(item, spans)),
+                DeValue::Table(table) => strings(table, spans),
+                _ => {}
+            }
+        }
+        table.values().for_each(|value| visit(value, spans));
+    }
+
+    let root = DeTable::parse(text)?;
+    let root = root.get_ref();
+    let mut keys = Vec::new();
+    if let Some(llm) = table(root.get("llm")) {
+        keys.extend(llm.get("api_key"));
+        if let Some(DeValue::Array(backups)) = llm.get("backups").map(|value| value.get_ref()) {
+            keys.extend(
+                backups
+                    .iter()
+                    .filter_map(|backup| table(Some(backup))?.get("api_key")),
+            );
+        }
+    }
+    if asr {
+        keys.extend(table(root.get("asr_api")).and_then(|api| api.get("api_key")));
+    }
+    let blanked: Vec<_> = keys.iter().map(|key| key.span()).collect();
+    let secrets: Vec<&str> = keys
+        .iter()
+        .filter_map(|key| key.get_ref().as_str())
+        .filter(|key| key.len() >= SHORTEST_KEY)
+        .collect();
+    let mut spans = Vec::new();
+    strings(root, &mut spans);
+    spans.sort_by_key(|span| span.start);
+
+    // Between the strings are only names, numbers and comments.
+    let mut out = String::with_capacity(text.len());
+    let mut end = 0;
+    let between = |part: &str| {
+        secrets
+            .iter()
+            .fold(part.to_owned(), |part, secret| part.replace(secret, ""))
+    };
+    for span in spans {
+        out.push_str(&between(&text[end..span.start]));
+        out.push_str(if blanked.contains(&span) {
+            "\"\""
+        } else {
+            &text[span.clone()]
+        });
+        end = span.end;
+    }
+    out.push_str(&between(&text[end..]));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keys_are_blanked_by_position_however_they_are_written() {
+        for key in [
+            "'sk-SECRET12'",
+            "\"sk-SECRET12\"",
+            "\"sk\\u002dSECRET12\"",
+            "'''sk-SECRET12'''",
+            "\"\"\"\nsk-SECRET12\"\"\"",
+            "\"\"\"\\\n   sk-SECRET12\"\"\"",
+        ] {
+            let file = |key: &str, was: &str| {
+                format!(
+                    "# mine\n[llm]\napi_key = {key} # was {was}\nbackups = [{{ api_key = {key} }}]\n[asr_api]\napi_key = 'sk-SPEECH12'\n"
+                )
+            };
+            assert_eq!(
+                super::without_keys(&file(key, "sk-SECRET12"), false).unwrap(),
+                file("\"\"", "")
+            );
+        }
+        // The same words elsewhere are not the key, a kept speech key included.
+        let text = |key: &str| {
+            format!(
+                "[llm]\nprovider = \"ollama\"\napi_key = {key}\n[[llm.backups]]\nprovider = \"ollama\"\napi_key = {key}\n[asr_api]\nmodel = \"ollama\"\napi_key = \"ollama\"\n"
+            )
+        };
+        assert_eq!(
+            super::without_keys(&text("\"ollama\""), false).unwrap(),
+            text("\"\"")
+        );
+        let all = super::without_keys(&text("\"ollama\""), true).unwrap();
+        let read: super::ConfigFile = toml::from_str(&all).unwrap();
+        assert!(read.llm.api_key.is_empty() && read.asr_api.api_key.is_empty());
+        assert_eq!(read.asr_api.model, "ollama");
+    }
+
     #[test]
     fn debug_never_contains_the_api_key() {
         let api = super::AsrApi {
