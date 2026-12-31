@@ -1545,7 +1545,6 @@ impl TasksPage {
                 .filter(|_| self.work.read(cx).job.is_some())
                 .map(|started| activity::elapsed_label(started.elapsed()))
         };
-        let side_by_side = running.len() > 1;
         let lines = measure_lines(&running, surface == TaskSurface::Home, elapsed);
         Some(
             v_flex()
@@ -1557,26 +1556,26 @@ impl TasksPage {
                     current.map_or("", |stage| stage.title.as_str()).to_owned(),
                     current.and_then(|stage| stage.fraction),
                 ))
-                .children(lines.iter().enumerate().map(|(index, line)| {
-                    let key = if index == 0 {
-                        format!("task-measure-{id}")
-                    } else {
-                        format!("task-measure-{id}-{index}")
-                    };
-                    let key = SharedString::from(key);
-                    if side_by_side {
-                        div().w_full().min_w_0().child(
-                            accessible_text(key, line.clone())
-                                .w_full()
-                                .min_w_0()
-                                .truncate(),
-                        )
-                    } else {
-                        ui::status_line(key, line)
-                    }
-                    .text_size(TEXT_AUX)
-                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                })),
+                // Side by side while they fit, else each step on a line of its own.
+                .when(!lines.is_empty(), |view| {
+                    view.child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .flex_wrap()
+                            .children(lines.iter().enumerate().map(|(index, line)| {
+                                let key = if index == 0 {
+                                    format!("task-measure-{id}")
+                                } else {
+                                    format!("task-measure-{id}-{index}")
+                                };
+                                ui::status_line(SharedString::from(key), line)
+                                    .text_size(TEXT_AUX)
+                                    .text_color(color(ColorRole::ON_SURFACE_VARIANT))
+                            })),
+                    )
+                }),
         )
     }
 
@@ -2019,35 +2018,34 @@ fn preserve_leading_indent(line: &str) -> String {
     }
 }
 
-/// The lines under a running task's bar. Steps that run side by side each say
-/// where they are, by name, on one line (drawn without wrapping), so the card
-/// keeps its height when a second step starts; with no measure yet, how long the
-/// job has run. On the workbench the line above the bar already says the steps.
+/// What a running task's steps measure, under its bar. Steps that run side by side
+/// each say where they are, by name, the separator with all but the last; with no
+/// measure yet, how long the job has run. On the workbench the line above the bar
+/// already says the steps.
 fn measure_lines(
     running: &[&TaskStage],
     home: bool,
     elapsed: impl FnOnce() -> Option<String>,
 ) -> Vec<String> {
-    let current = running.first();
-    let line = if running.len() > 1 {
-        let measures = running
-            .iter()
-            .filter(|stage| !stage.detail.is_empty())
+    if home && !running.is_empty() {
+        return Vec::new();
+    }
+    let measured = running.iter().filter(|stage| !stage.detail.is_empty());
+    let mut lines: Vec<String> = if running.len() > 1 {
+        measured
             .map(|stage| format!("{} · {}", stage.title, stage.detail))
-            .collect::<Vec<_>>()
-            .join(course2md::tr!("；"));
-        Some(measures)
-            .filter(|measures| !measures.is_empty())
-            .or_else(elapsed)
-            .filter(|_| !home)
+            .collect()
     } else {
-        current
-            .map(|stage| stage.detail.clone())
-            .filter(|detail| !detail.is_empty())
-            .or_else(elapsed)
-            .filter(|_| !home || current.is_none())
+        measured.map(|stage| stage.detail.clone()).collect()
     };
-    line.into_iter().collect()
+    if lines.is_empty() {
+        return elapsed().into_iter().collect();
+    }
+    let last = lines.len() - 1;
+    for line in &mut lines[..last] {
+        line.push_str(course2md::tr!("；"));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -2055,7 +2053,7 @@ mod tests {
     use super::{QueueItem, TaskGroup};
 
     #[test]
-    fn steps_side_by_side_share_one_line_and_fall_back_to_the_clock() {
+    fn steps_side_by_side_each_have_a_measure_and_fall_back_to_the_clock() {
         use desktop_tasks::task_view::TaskStage;
         let stage = |title: &str, detail: &str| TaskStage {
             id: title.into(),
@@ -2069,10 +2067,10 @@ mod tests {
         let (scan, speech) = (stage("Scan", "1,234 frames"), stage("Speech", "3 / 9"));
         assert_eq!(
             super::measure_lines(&[&scan, &speech], false, clock),
-            [format!(
-                "Scan · 1,234 frames{}Speech · 3 / 9",
-                course2md::tr!("；")
-            )]
+            [
+                format!("Scan · 1,234 frames{}", course2md::tr!("；")),
+                "Speech · 3 / 9".to_owned()
+            ]
         );
         // Neither measures itself yet: the clock, not nothing.
         let (scan, speech) = (stage("Scan", ""), stage("Speech", ""));

@@ -45,7 +45,7 @@ pub fn source_link(time: &str, url: &str) -> String {
 const MAX_FORMULA_PIXELS: f32 = 4000.;
 
 /// Text as it reads once Markdown has parsed it. `dollars` escapes `$` too, for text
-/// that also holds a formula; elsewhere a stray pair stays literal through [`formula_of`].
+/// where [`dollars_pair`]; elsewhere a stray pair stays literal through [`formula_of`].
 /// Only what could start markup is escaped, because whole paragraphs copy as their source.
 fn escape(text: &str, dollars: bool, out: &mut String) {
     let mut lines = text.split('\n').peekable();
@@ -77,6 +77,22 @@ fn escape(text: &str, dollars: bool, out: &mut String) {
             out.push_str("  \n");
         }
     }
+}
+
+/// Whether Markdown could take dollars in the prose of `text`, split into `pieces`, for a
+/// formula's: beside a formula, or two that read as one without the text around them, as
+/// in "$5，$6", where only the digit after the second says that they are prices.
+fn dollars_pair(text: &str, pieces: &[Piece]) -> bool {
+    let formula = |pieces: &[Piece]| {
+        pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Math { .. }))
+    };
+    let dollars: Vec<usize> = text.match_indices('$').map(|(at, _)| at).collect();
+    formula(pieces)
+        || dollars
+            .windows(2)
+            .any(|pair| formula(&math::pieces(&text[pair[0]..=pair[1]])))
 }
 
 fn escape_inline(line: &str, dollars: bool, out: &mut String) {
@@ -140,9 +156,7 @@ fn inline_formula(latex: &str, display: bool, out: &mut String) {
 /// formulas. A formula Markdown could not hold stays prose.
 pub fn blocks(text: &str) -> Vec<String> {
     let pieces = math::pieces(text);
-    let has_formula = pieces
-        .iter()
-        .any(|piece| matches!(piece, Piece::Math { .. }));
+    let dollars = dollars_pair(text, &pieces);
     let mut blocks = Vec::new();
     let mut paragraph = String::new();
     let mut pieces = pieces.into_iter().peekable();
@@ -157,11 +171,11 @@ pub fn blocks(text: &str) -> Vec<String> {
                 };
                 let mut parts = prose.split("\n\n");
                 if let Some(first) = parts.next() {
-                    escape(first, has_formula, &mut paragraph);
+                    escape(first, dollars, &mut paragraph);
                 }
                 for part in parts {
                     flush(&mut paragraph, &mut blocks);
-                    escape(part.trim_start(), has_formula, &mut paragraph);
+                    escape(part.trim_start(), dollars, &mut paragraph);
                 }
             }
             Piece::Math { latex, .. } if latex.contains("\n\n") => {
@@ -202,17 +216,83 @@ pub fn markdown(text: &str) -> String {
     blocks(text).join("\n\n")
 }
 
+/// `text` with its lines and paragraphs run together: a space between them, except
+/// beside full-width punctuation, which carries its own ("做的。移项", not "做的。 移项").
+pub fn one_line(text: &str) -> String {
+    let spaced = join_lines(text, |_, _| true);
+    let joined = join_lines(text, needs_space);
+    // The space can be what keeps a price from opening a formula: "$5。 $x$".
+    if joined.contains('$') && formula_sources(&joined) != formula_sources(&spaced) {
+        return spaced;
+    }
+    joined
+}
+
+/// The formulas in `text`, whatever their spacing.
+fn formula_sources(text: &str) -> Vec<String> {
+    math::pieces(text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Math { latex, .. } => Some(latex.split_whitespace().collect()),
+            Piece::Text(_) => None,
+        })
+        .collect()
+}
+
+/// Whether a line that begins with `after` needs a space from the text before it.
+fn needs_space(text: &str, after: char) -> bool {
+    let Some(before) = text.chars().next_back() else {
+        return true;
+    };
+    // A web address goes on until a space.
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    if word.contains("://") || word.contains("www.") {
+        return true;
+    }
+    let wide_mark = |c: char| {
+        matches!(c,
+            '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}'
+            | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff40}'
+            | '\u{ff5b}'..='\u{ff65}')
+    };
+    let wide_letter = |c: char| {
+        matches!(c,
+            '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    // Chinese shares these with English; the letter on the other side tells which it is.
+    let shared_mark = |c: char| matches!(c, '“' | '”' | '‘' | '’' | '…' | '—');
+    !(wide_mark(before)
+        || wide_mark(after)
+        || shared_mark(before) && wide_letter(after)
+        || wide_letter(before) && shared_mark(after))
+}
+
+fn join_lines(text: &str, space: impl Fn(&str, char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split('\n');
+    out.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        let line = line.trim_start();
+        out.truncate(out.trim_end().len());
+        // After a blank line, the next one decides.
+        if line.chars().next().is_some_and(|after| space(&out, after)) {
+            out.push(' ');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// `text` on one line, for a list item or a part of an excerpt: its formulas stay in it.
 pub fn inline_markdown(text: &str) -> String {
-    let flat = text.replace('\n', " ");
+    let flat = one_line(text);
     let pieces = math::pieces(&flat);
-    let has_formula = pieces
-        .iter()
-        .any(|piece| matches!(piece, Piece::Math { .. }));
+    let dollars = dollars_pair(&flat, &pieces);
     let mut out = String::new();
     for piece in pieces {
         match piece {
-            Piece::Text(prose) => escape_inline(prose, has_formula, &mut out),
+            Piece::Text(prose) => escape_inline(prose, dollars, &mut out),
             Piece::Math { latex, .. } => inline_formula(latex, false, &mut out),
         }
     }
@@ -222,7 +302,7 @@ pub fn inline_markdown(text: &str) -> String {
 /// A heading or title: never a formula, always the text as written.
 pub fn plain_inline_markdown(text: &str) -> String {
     let mut out = String::new();
-    escape_inline(&text.replace('\n', " "), true, &mut out);
+    escape_inline(&one_line(text), true, &mut out);
     out
 }
 
@@ -581,43 +661,79 @@ pub fn note_style(cx: &App) -> TextViewStyle {
         })
 }
 
-/// `text` as one paragraph of Markdown with `marks`, byte ranges of its prose, highlighted.
+/// `text`, one line, as Markdown with `marks`, byte ranges of its prose, highlighted.
+/// What is a formula is decided for the whole line: a part between marks can look like one.
 pub fn marked_markdown(text: &str, marks: &[Range<usize>], highlight: Rgba) -> String {
-    let formulas: Vec<_> = piece_sources(text)
-        .into_iter()
-        .filter(|(_, piece)| matches!(piece, Piece::Math { .. }))
-        .map(|(range, _)| range)
-        .collect();
+    let pieces = piece_sources(text);
+    let dollars = dollars_pair(text, &math::pieces(text));
     let mut out = String::new();
-    let mut end = 0;
-    for mark in marks {
-        // A mark inside a formula would end it.
-        if !formulas
+    for (range, piece) in pieces {
+        if let Piece::Math { latex, .. } = piece {
+            inline_formula(latex, false, &mut out);
+            continue;
+        }
+        let mut end = range.start;
+        // A mark that reaches into a formula would end it.
+        for mark in marks
             .iter()
-            .any(|formula| formula.start < mark.end && mark.start < formula.end)
+            .filter(|mark| range.start <= mark.start && mark.end <= range.end)
         {
-            out.push_str(&inline_markdown(&text[end..mark.start]));
+            escape_inline(&text[end..mark.start], dollars, &mut out);
             out.push_str(&format!(
-                "<mark color=\"#{:06x}\">{}</mark>",
-                u32::from(highlight) >> 8,
-                inline_markdown(&text[mark.clone()]),
+                "<mark color=\"#{:06x}\">",
+                u32::from(highlight) >> 8
             ));
+            escape_inline(&text[mark.clone()], dollars, &mut out);
+            out.push_str("</mark>");
             end = mark.end;
         }
+        escape_inline(&text[end..range.end], dollars, &mut out);
     }
-    out.push_str(&inline_markdown(&text[end..]));
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks, formula_of, inline_markdown, markdown, marked_markdown, piece_sources};
+    use super::{
+        blocks, formula_of, inline_markdown, markdown, marked_markdown, one_line, piece_sources,
+    };
 
     fn source_of(text: &str) -> Vec<&str> {
         piece_sources(text)
             .iter()
             .map(|(range, _)| &text[range.clone()])
             .collect()
+    }
+
+    #[test]
+    fn lines_run_together_without_a_space_beside_full_width_punctuation() {
+        assert_eq!(
+            one_line("计算机是怎么做的。\n\n移项整理"),
+            "计算机是怎么做的。移项整理"
+        );
+        assert_eq!(one_line("他说“好。”\n\n“行”"), "他说“好。” “行”");
+        assert_eq!(one_line("他说“好”\n移项"), "他说“好”移项");
+        // Subtitles often have no punctuation: the space is then all that parts them.
+        assert_eq!(one_line("讲到这里\n\n下次继续"), "讲到这里 下次继续");
+        assert_eq!(
+            one_line("It works.\n\n  Next, “why”\nso"),
+            "It works. Next, “why” so"
+        );
+        assert_eq!(one_line("해요.\n\n다음"), "해요. 다음");
+        assert_eq!(inline_markdown("要点。\n$x$ 是"), "要点。$x$ 是");
+        assert_eq!(
+            one_line("见 https://a.b/c\n（第三章）"),
+            "见 https://a.b/c （第三章）"
+        );
+        // A price must not pair with the formula after it, nor open one itself.
+        for text in [
+            "一件的售价是 $5。\n\n$x$ 是数量，得到 $y$。",
+            "从 $5 涨到 $6。\n\n便宜。\n\n$x$ 是数量",
+            "售价 5$\n（即$x$）",
+        ] {
+            let spaced = text.replace("\n\n", " ").replace('\n', " ");
+            assert_eq!(source_of(&one_line(text)), source_of(&spaced));
+        }
     }
 
     #[test]
@@ -660,6 +776,12 @@ mod tests {
         // `math::pieces` says no formula: left as written, the plugin declines it.
         assert_eq!(markdown("$5 and $10"), "$5 and $10");
         assert!(formula_of("$5 and $", false).is_none());
+        // The plugin would not: it does not see the digit after the second one.
+        assert_eq!(markdown("定价 $5，$6 起。"), "定价 \\$5，\\$6 起。");
+        assert_eq!(
+            inline_markdown("苹果 $5。\n$12 的是梨。"),
+            "苹果 \\$5。\\$12 的是梨。"
+        );
         // Beside a real formula, Markdown must not pair them differently.
         assert_eq!(markdown("$5 and $10 with $x$"), "\\$5 and \\$10 with $x$");
         assert_eq!(markdown("\\$5 and $x$"), "\\$5 and $x$");
@@ -708,6 +830,13 @@ mod tests {
         assert_eq!(
             marked_markdown(text, &marks, highlight),
             "a <mark color=\"#ffe082\">match</mark> $match$ \\*b\\*"
+        );
+        // Cut before the 6, "$5，$" would be a formula.
+        let text = "定价 $5，$6 起。";
+        let marks: Vec<_> = text.match_indices('6').map(|(at, _)| at..at + 1).collect();
+        assert_eq!(
+            marked_markdown(text, &marks, highlight),
+            "定价 \\$5，\\$<mark color=\"#ffe082\">6</mark> 起。"
         );
     }
 }

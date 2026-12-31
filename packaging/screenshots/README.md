@@ -25,9 +25,8 @@ Needs macOS with a 2x display (the picture has the display's scale), Python 3, I
   picture of it (pages: `desktop/src/capture.rs`). Every folder the app uses, `HOME` included,
   is inside the profile, and `bin/yt-dlp` refuses the network.
 - `bin/course2md` stands in for the engine and holds one conversion at a fixed point,
-  `DEMO_PHASE`. The Tasks picture uses `both` (a measured bar). Home uses `speech` (a spinner),
-  because 3.0.4 still draws the end dot on Home's bar. It previews the lecture that the
-  other pictures show as a note (`seed.py … before`). `raw/*/home-bar-*.png` is Home with
-  the bar: once the app hides that dot, use it by taking `home` from the `both` run.
+  `DEMO_PHASE`. The Tasks picture uses `both` (a measured bar). Home uses `speech` (a spinner);
+  `raw/*/home-bar-*.png` is Home with a measured bar. It previews the lecture that the
+  other pictures show as a note (`seed.py … before`).
 - The dates are of the current year, so no year is shown. Before 26 October some of them
   fall in the last year and show it: change the dates in `content/` then.

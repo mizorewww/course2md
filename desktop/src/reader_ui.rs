@@ -1138,7 +1138,7 @@ impl ReaderPage {
             matches
                 .iter()
                 .map(|index| {
-                    let text = frame_excerpt(&self.frames[*index], &query);
+                    let text = note_text::one_line(&frame_excerpt(&self.frames[*index], &query));
                     let marks = nav::text_matches(&text, &query);
                     (
                         *index,
