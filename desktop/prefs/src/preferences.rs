@@ -7,6 +7,7 @@ use crate::credentials::{CredentialRef, CredentialVault, Secret};
 use crate::store::{new_id, now};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use c2m_config::config::{AsrProvider, TranscriptSource};
+use c2m_config::llm_settings::BackupService;
 use c2m_config::settings::{AsrApiMode, ConfigFile, Defaults, DesktopSettings};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -675,6 +676,10 @@ impl ServiceVersion {
 pub struct ServiceRefs {
     pub asr: Option<ServiceVersionId>,
     pub llm: Option<ServiceVersionId>,
+    /// The AI services that take over from `llm`, in order: the latest version of each
+    /// backup. The backups themselves are saved as services, not versions.
+    #[serde(skip)]
+    pub llm_backups: Vec<ServiceVersionId>,
 }
 
 impl ServiceRefs {
@@ -689,8 +694,22 @@ impl ServiceRefs {
                 .uses_service()
                 .then(|| self.llm.clone())
                 .flatten(),
+            llm_backups: if config.llm.uses_service() {
+                self.llm_backups.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
+}
+
+/// The credentials a task's services use.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NeededCredentials {
+    /// Without these the task cannot start.
+    pub required: Vec<CredentialRef>,
+    /// A backup whose credential cannot be read is left out of the run instead.
+    pub backups: Vec<CredentialRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -733,6 +752,9 @@ struct ServicesState {
     drafts: BTreeMap<ServiceDraftId, ServiceDraft>,
     versions: BTreeMap<ServiceVersionId, ServiceVersion>,
     defaults: ServiceRefs,
+    /// The AI services that take over from the default one, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ai_backups: Vec<ServiceId>,
     /// Deleted service ids. Independent marker files keep dispatch blocked if
     /// an older services.json backup is restored.
     stopped: BTreeMap<ServiceId, u64>,
@@ -745,6 +767,7 @@ impl ServicesState {
             .retain(|_, version| !services.contains(&version.service_id));
         self.drafts
             .retain(|_, draft| !services.contains(&draft.service_id));
+        self.ai_backups.retain(|id| !services.contains(id));
         for default in [&mut self.defaults.asr, &mut self.defaults.llm] {
             if default
                 .as_ref()
@@ -771,6 +794,9 @@ impl Drop for ResolvedConfig {
         use zeroize::Zeroize;
         self.0.asr_api.api_key.zeroize();
         self.0.llm.api_key.zeroize();
+        for backup in &mut self.0.llm.backups {
+            backup.api_key.zeroize();
+        }
     }
 }
 
@@ -1057,7 +1083,42 @@ impl Store {
         self.blocked.contains(&group)
     }
     pub fn default_refs(&self) -> ServiceRefs {
-        self.services.defaults.clone()
+        ServiceRefs {
+            llm_backups: self
+                .backup_services()
+                .into_iter()
+                .map(|version| version.id)
+                .collect(),
+            ..self.services.defaults.clone()
+        }
+    }
+    /// The AI services that take over from the default one, in order. The default
+    /// itself is not among them.
+    pub fn backup_services(&self) -> Vec<ServiceVersion> {
+        let mut latest = self.latest_versions();
+        if let Some(default) = self
+            .services
+            .defaults
+            .llm
+            .as_deref()
+            .and_then(|id| self.version(id))
+        {
+            latest.remove(&default.service_id);
+        }
+        self.services
+            .ai_backups
+            .iter()
+            .filter_map(|id| latest.remove(id))
+            .filter(|version| {
+                version.config.protocol.purpose() == ServicePurpose::Ai
+                    && !self.service_retired_in_snapshot(&version.service_id)
+            })
+            .collect()
+    }
+    /// Whether proofreading may send this service screenshots: its image test passed.
+    pub fn reads_images(&self, config: &ServiceConfiguration) -> bool {
+        self.test_evidence(config, crate::service_test::TestKind::Vision.contract())
+            .is_some_and(|evidence| evidence.outcome == TestOutcome::Passed)
     }
     pub fn draft(&self, id: &str) -> Option<&ServiceDraft> {
         self.services.drafts.get(id)
@@ -1412,7 +1473,10 @@ impl Store {
         if scope == BindingScope::Defaults {
             match version.config.protocol.purpose() {
                 ServicePurpose::Speech => next.defaults.asr = Some(version.id.clone()),
-                ServicePurpose::Ai => next.defaults.llm = Some(version.id.clone()),
+                ServicePurpose::Ai => {
+                    next.defaults.llm = Some(version.id.clone());
+                    next.ai_backups.retain(|id| *id != version.service_id);
+                }
             }
         }
         self.persist(PreferenceGroup::Services, &next)?;
@@ -1425,16 +1489,40 @@ impl Store {
         purpose: ServicePurpose,
         reference: Option<&str>,
     ) -> Result<()> {
+        let mut next = self.services.clone();
         if let Some(reference) = reference {
             let version = self.check_dispatch(reference)?;
             if version.config.protocol.purpose() != purpose {
                 bail!(c2m_i18n::tr!("此服务不支持所选用途"));
             }
+            next.ai_backups.retain(|id| *id != version.service_id);
         }
-        let mut next = self.services.clone();
         match purpose {
             ServicePurpose::Speech => next.defaults.asr = reference.map(str::to_owned),
             ServicePurpose::Ai => next.defaults.llm = reference.map(str::to_owned),
+        }
+        self.persist(PreferenceGroup::Services, &next)?;
+        self.services = next;
+        Ok(())
+    }
+
+    /// Adds the service `version_id` belongs to as the last backup, or takes it out.
+    pub fn set_backup_service(&mut self, version_id: &str, backup: bool) -> Result<()> {
+        let version = self.check_dispatch(version_id)?;
+        if version.config.protocol.purpose() != ServicePurpose::Ai {
+            bail!(c2m_i18n::tr!("此服务不支持所选用途"));
+        }
+        let service_id = version.service_id.clone();
+        let mut next = self.services.clone();
+        next.ai_backups.retain(|id| *id != service_id);
+        let is_default = next
+            .defaults
+            .llm
+            .as_deref()
+            .and_then(|id| self.version(id))
+            .is_some_and(|default| default.service_id == service_id);
+        if backup && !is_default {
+            next.ai_backups.push(service_id);
         }
         self.persist(PreferenceGroup::Services, &next)?;
         self.services = next;
@@ -1601,13 +1689,18 @@ impl Store {
                 ));
             }
             config.llm.provider = version.config.protocol.llm_provider();
-            // Codex 方言端点固定（provider::endpoint 忽略 base_url）；按 CLI 约定留空
-            config.llm.base_url = if version.config.protocol == ServiceProtocol::CodexResponses {
-                String::new()
-            } else {
-                version.config.endpoint.clone()
-            };
+            config.llm.base_url = llm_base_url(&version.config);
             config.llm.model = version.config.model.clone();
+            for id in &required.llm_backups {
+                let version = check(id)?;
+                config.llm.backups.push(BackupService {
+                    provider: version.config.protocol.llm_provider(),
+                    base_url: llm_base_url(&version.config),
+                    api_key: String::new(),
+                    model: version.config.model.clone(),
+                    vision: self.reads_images(&version.config),
+                });
+            }
         }
         Ok(config)
     }
@@ -1620,16 +1713,39 @@ impl Store {
         &self,
         base: &ConfigFile,
         references: &ServiceRefs,
-    ) -> Result<Vec<CredentialRef>> {
+    ) -> Result<NeededCredentials> {
         let required = references.required_for(base);
-        let mut needed = Vec::new();
-        for id in [required.asr, required.llm].into_iter().flatten() {
-            let version = self.check_dispatch(&id)?;
-            if let Some(reference) = &version.config.credential {
-                needed.push(reference.clone());
-            }
+        let credential = |id: &String| -> Result<Option<CredentialRef>> {
+            Ok(self.check_dispatch(id)?.config.credential.clone())
+        };
+        let mut needed = NeededCredentials::default();
+        for id in [&required.asr, &required.llm].into_iter().flatten() {
+            needed.required.extend(credential(id)?);
+        }
+        for id in &required.llm_backups {
+            needed.backups.extend(credential(id).ok().flatten());
         }
         Ok(needed)
+    }
+
+    /// `references` without the backups that cannot be asked now: one deleted
+    /// meanwhile, or one whose credential was not read. A backup never keeps a task
+    /// from starting.
+    pub fn refs_with_ready_backups(
+        &self,
+        mut references: ServiceRefs,
+        secrets: &HashMap<String, String>,
+    ) -> ServiceRefs {
+        references.llm_backups.retain(|id| {
+            self.check_dispatch(id).is_ok_and(|version| {
+                version
+                    .config
+                    .credential
+                    .as_ref()
+                    .is_none_or(|reference| secrets.contains_key(reference))
+            })
+        });
+        references
     }
 
     pub fn resolve_for_execution_with_secrets(
@@ -1640,30 +1756,39 @@ impl Store {
     ) -> Result<ResolvedConfig> {
         let mut config = ResolvedConfig(self.config_for_refs(base, references)?);
         let required = references.required_for(base);
-        for (id, is_asr) in [(required.asr, true), (required.llm, false)] {
-            if let Some(id) = id {
-                // config_for_refs above already ran check_dispatch for exactly
-                // these required ids; same synchronous call chain, so reuse the
-                // validated lookup instead of statting the marker a second time.
-                let version = self.version(&id).ok_or_else(|| {
-                    crate::settings_error(
-                        crate::SettingsArea::Services,
-                        c2m_i18n::tr!("任务使用的服务已从设置中删除"),
-                    )
-                })?;
-                if let Some(reference) = &version.config.credential {
-                    let secret = secrets.get(reference).cloned().ok_or_else(|| {
-                        crate::settings_error(
-                            crate::SettingsArea::Services,
-                            c2m_i18n::tr!("服务凭据尚未就绪，请重新打开服务设置保存一次"),
-                        )
-                    })?;
-                    if is_asr {
-                        config.0.asr_api.api_key = secret;
-                    } else {
-                        config.0.llm.api_key = secret;
-                    }
-                }
+        // config_for_refs above already ran check_dispatch for exactly these ids; same
+        // synchronous call chain, so reuse the validated lookup instead of statting the
+        // marker a second time.
+        let secret_of = |id: &str| -> Result<Option<String>> {
+            let version = self.version(id).ok_or_else(|| {
+                crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("任务使用的服务已从设置中删除"),
+                )
+            })?;
+            let Some(reference) = &version.config.credential else {
+                return Ok(None);
+            };
+            secrets.get(reference).cloned().map(Some).ok_or_else(|| {
+                crate::settings_error(
+                    crate::SettingsArea::Services,
+                    c2m_i18n::tr!("服务凭据尚未就绪，请重新打开服务设置保存一次"),
+                )
+            })
+        };
+        if let Some(id) = &required.asr
+            && let Some(secret) = secret_of(id)?
+        {
+            config.0.asr_api.api_key = secret;
+        }
+        if let Some(id) = &required.llm
+            && let Some(secret) = secret_of(id)?
+        {
+            config.0.llm.api_key = secret;
+        }
+        for (index, id) in required.llm_backups.iter().enumerate() {
+            if let Some(secret) = secret_of(id)? {
+                config.0.llm.backups[index].api_key = secret;
             }
         }
         Ok(config)
@@ -1829,6 +1954,18 @@ pub(crate) fn strip_secrets(config: &mut ConfigFile) {
     use zeroize::Zeroize;
     config.asr_api.api_key.zeroize();
     config.llm.api_key.zeroize();
+    for backup in &mut config.llm.backups {
+        backup.api_key.zeroize();
+    }
+}
+
+/// Codex 方言端点固定（provider::endpoint 忽略 base_url）；按 CLI 约定留空
+fn llm_base_url(config: &ServiceConfiguration) -> String {
+    if config.protocol == ServiceProtocol::CodexResponses {
+        String::new()
+    } else {
+        config.endpoint.clone()
+    }
 }
 
 fn clear_service_fields(config: &mut ConfigFile) {
@@ -1839,6 +1976,7 @@ fn clear_service_fields(config: &mut ConfigFile) {
     config.llm.provider = c2m_ai::llm::LlmProvider::default();
     config.llm.base_url.clear();
     config.llm.model.clear();
+    config.llm.backups.clear();
 }
 
 fn query_contains_secret_param(url: &url::Url) -> bool {
@@ -1983,7 +2121,8 @@ mod tests {
         references: &ServiceRefs,
     ) -> Result<ResolvedConfig> {
         let mut secrets = HashMap::new();
-        for reference in store.credential_references_for(base, references)? {
+        let needed = store.credential_references_for(base, references)?;
+        for reference in needed.required.into_iter().chain(needed.backups) {
             secrets.insert(
                 reference.clone(),
                 store.vault.resolve(&reference)?.expose().to_owned(),
@@ -2151,6 +2290,7 @@ mod tests {
         let old_refs = ServiceRefs {
             llm: Some(old.id),
             asr: None,
+            ..Default::default()
         };
         let runtime = resolve_for_execution(&store, &config, &old_refs)
             .unwrap()
@@ -2840,6 +2980,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(chosen.id.clone()),
+            ..Default::default()
         };
         store.delete_service(&chosen.service_id).unwrap();
         let store = open(directory.path(), store.vault());
@@ -2860,6 +3001,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(only.id.clone()),
+            ..Default::default()
         };
         store.services.stopped.insert(only.service_id.clone(), 1);
         assert!(store.config_for_preview(&config, &held).is_err());
@@ -2876,6 +3018,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(old.id.clone()),
+            ..Default::default()
         };
         assert!(store.config_for_refs(&config, &held).is_ok());
 
@@ -2890,6 +3033,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(newer.id.clone()),
+            ..Default::default()
         };
         assert!(recovered.config_for_refs(&config, &held).is_err());
 
@@ -2905,6 +3049,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(chosen.id.clone()),
+            ..Default::default()
         };
         assert!(unreadable.config_for_refs(&config, &held).is_err());
 
@@ -2914,6 +3059,7 @@ mod tests {
         let held = ServiceRefs {
             asr: None,
             llm: Some(only.id.clone()),
+            ..Default::default()
         };
         store.reset_group(PreferenceGroup::Services).unwrap();
         assert!(store.config_for_refs(&config, &held).is_err());
@@ -3208,5 +3354,109 @@ mod tests {
         assert_eq!(released, vec![key.clone()]);
         Store::remove_credentials(&vault, &released);
         assert!(vault.resolve(&key).is_err());
+    }
+
+    /// Issue 108: services that take over from the default one.
+    #[test]
+    fn backups_follow_the_default_in_order_and_never_keep_a_task_from_starting() {
+        let (directory, mut store) = isolated();
+        let add = |store: &mut Store, model: &str, scope| {
+            let draft = complete_draft(store, model);
+            store.publish_service(&draft.id, scope).unwrap()
+        };
+        let main = add(&mut store, "main", BindingScope::Defaults);
+        let first = add(&mut store, "first", BindingScope::Saved);
+        let second = add(&mut store, "second", BindingScope::Saved);
+        assert!(store.default_refs().llm_backups.is_empty());
+        store.set_backup_service(&first.id, true).unwrap();
+        store.set_backup_service(&second.id, true).unwrap();
+        // The default cannot stand behind itself.
+        store.set_backup_service(&main.id, true).unwrap();
+        // An edited backup is asked with its new settings.
+        let mut draft = ServiceDraft::from_version(&first);
+        draft.model = "first-new".into();
+        let draft = store.save_service_draft(draft, None).unwrap();
+        let edited = store
+            .publish_service(&draft.id, BindingScope::Saved)
+            .unwrap();
+
+        let store_again = open(directory.path(), store.vault());
+        let refs = store_again.default_refs();
+        assert_eq!(refs.llm_backups, [edited.id.clone(), second.id.clone()]);
+        let mut base = ConfigFile::default();
+        store_again.generation().apply_to(&mut base);
+        base.llm.enabled = true;
+        // Its image test has passed, so it may get screenshots; the other has not.
+        store
+            .record_test(ServiceTestEvidence {
+                fingerprint: edited
+                    .config
+                    .fingerprint(crate::service_test::TestKind::Vision.contract()),
+                contract: crate::service_test::TestKind::Vision.contract().into(),
+                tested_at: 1,
+                outcome: TestOutcome::Passed,
+                message: String::new(),
+                details: Vec::new(),
+                http_status: Some(200),
+            })
+            .unwrap();
+        let config = resolve_for_execution(&store, &base, &refs)
+            .unwrap()
+            .into_config();
+        let backups: Vec<_> = config
+            .llm
+            .backups
+            .iter()
+            .map(|b| (b.model.as_str(), b.api_key.as_str(), b.vision))
+            .collect();
+        assert_eq!(
+            backups,
+            [
+                ("first-new", "test-only-secret", true),
+                ("second", "test-only-secret", false)
+            ]
+        );
+        // No credential is ever part of the settings files or of a plan.
+        assert!(
+            store
+                .config_for_refs(&base, &refs)
+                .unwrap()
+                .llm
+                .backups
+                .iter()
+                .all(|backup| backup.api_key.is_empty())
+        );
+
+        // A key that cannot be read leaves that backup out, not the task.
+        let needed = store.credential_references_for(&base, &refs).unwrap();
+        assert_eq!((needed.required.len(), needed.backups.len()), (1, 2));
+        let secrets = [&needed.required[0], &needed.backups[1]]
+            .map(|reference| (reference.clone(), "key".to_owned()))
+            .into();
+        let ready = store.refs_with_ready_backups(refs.clone(), &secrets);
+        assert_eq!(ready.llm_backups, [second.id.as_str()]);
+        store
+            .resolve_for_execution_with_secrets(&base, &ready, &secrets)
+            .unwrap();
+        // Without AI work no service, and no backup, is needed.
+        let mut plain = base.clone();
+        plain.llm.enabled = false;
+        plain.llm.summarize = false;
+        plain.llm.translate = None;
+        assert_eq!(
+            store.credential_references_for(&plain, &refs).unwrap(),
+            NeededCredentials::default()
+        );
+
+        // Made the default, a backup is one no longer; deleted, it is gone.
+        store
+            .set_default_service(ServicePurpose::Ai, Some(&second.id))
+            .unwrap();
+        assert_eq!(store.default_refs().llm_backups, [edited.id.as_str()]);
+        store.set_backup_service(&main.id, true).unwrap();
+        store.retire_service(&edited.service_id).unwrap();
+        assert_eq!(store.default_refs().llm_backups, [main.id.as_str()]);
+        store.set_backup_service(&main.id, false).unwrap();
+        assert!(store.default_refs().llm_backups.is_empty());
     }
 }

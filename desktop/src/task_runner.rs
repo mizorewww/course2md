@@ -701,7 +701,7 @@ impl Desktop {
             Ok(needed) => needed,
             Err(error) => return self.fail_task_before_start(&task.id, error, cx),
         };
-        if needed.is_empty() {
+        if needed.required.is_empty() && needed.backups.is_empty() {
             self.finish_task_start(&task.id, HashMap::new(), cx);
             return;
         }
@@ -709,9 +709,20 @@ impl Desktop {
         let task_id = task.id.clone();
         let secrets_rx = crate::spawn_blocking_io(move || -> Result<HashMap<String, String>> {
             let mut secrets = HashMap::new();
-            for reference in needed {
+            for reference in needed.required {
                 let secret = vault.resolve(&reference).map(|s| s.expose().to_owned())?;
                 secrets.insert(reference, secret);
+            }
+            // A backup without its key sits this run out.
+            for reference in needed.backups {
+                match vault.resolve(&reference) {
+                    Ok(secret) => {
+                        secrets.insert(reference, secret.expose().to_owned());
+                    }
+                    Err(error) => {
+                        eprintln!("course2md: backup service left out: {error:#}");
+                    }
+                }
             }
             Ok(secrets)
         });

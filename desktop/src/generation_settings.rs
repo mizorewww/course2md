@@ -435,6 +435,7 @@ impl Desktop {
             translation,
             self.service_field(ServicePurpose::Ai, cx),
         ];
+        fields.extend(self.backup_services_field(cx));
         // The rule only applies to proofreading, so it appears with it.
         if value.ai.enabled {
             fields.push(self.proofread_rules_field(cx));

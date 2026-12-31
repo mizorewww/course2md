@@ -185,9 +185,12 @@ pub struct Request {
     /// Reserved for the cooperative pause/cancel protocol; never sent as argv.
     #[serde(default)]
     pub control_path: Option<PathBuf>,
+    /// By service: "asr", "llm", and [`backup_name`] for the backups of the latter.
     #[serde(default)]
     pub service_versions: BTreeMap<String, String>,
 }
+
+pub use crate::dispatch::backup_name;
 
 impl Request {
     /// Where this task publishes its note.

@@ -148,7 +148,7 @@ pub fn needed_credentials(
     preferences: &preferences::Store,
     task: &TaskRecord,
     fallback: AsrProvider,
-) -> Result<Vec<String>> {
+) -> Result<preferences::NeededCredentials> {
     let base = task_base_config(preferences, task, fallback);
     let refs = preferences.default_refs();
     preferences.credential_references_for(&base, &refs)
@@ -166,7 +166,7 @@ pub fn execution_request(
         .library(&task.library_id)
         .context(c2m_i18n::tr!("任务保存位置暂时不可用"))?;
     let base = task_base_config(preferences, task, fallback);
-    let refs = preferences.default_refs();
+    let refs = preferences.refs_with_ready_backups(preferences.default_refs(), secrets);
     let config = preferences
         .resolve_for_execution_with_secrets(&base, &refs, secrets)?
         .into_config();
@@ -190,9 +190,16 @@ pub fn execution_request(
         Operation::Generate
     };
 
+    let backups = refs
+        .llm_backups
+        .into_iter()
+        .take(config.llm.backups.len())
+        .enumerate()
+        .map(|(index, id)| (c2m_engine::execution::backup_name("llm", index + 1), id));
     let service_versions = [("asr", refs.asr.clone()), ("llm", refs.llm)]
         .into_iter()
         .filter_map(|(purpose, reference)| reference.map(|r| (purpose.to_owned(), r)))
+        .chain(backups)
         .collect();
     let source = state
         .reader_sources
@@ -688,7 +695,8 @@ fn outcomes_settings_area(outcomes: &Outcomes) -> Option<desktop_prefs::Settings
     .filter(|outcome| outcome.is_incomplete())
     {
         match outcome.kind {
-            Some(FailureKind::Authentication | FailureKind::Model) => {
+            // Another service, or a backup, continues what a limited one could not.
+            Some(FailureKind::Authentication | FailureKind::Model | FailureKind::RateLimit) => {
                 return Some(SettingsArea::Services);
             }
             Some(FailureKind::Parameters) => {
@@ -1033,6 +1041,47 @@ mod tests {
         let control: serde_json::Value =
             serde_json::from_slice(&std::fs::read(work.join("control.json")).unwrap()).unwrap();
         assert_eq!(control, serde_json::json!({"intent": "pause"}));
+    }
+
+    /// Issue 108: a task waiting or retried gets the backups current when it starts, each
+    /// under the version of its own settings.
+    #[test]
+    fn a_task_takes_the_backup_services_current_when_it_starts() {
+        use desktop_prefs::preferences::{
+            BindingScope, ServiceDraft, ServiceProtocol, ServicePurpose, Store,
+        };
+        let (_root, ws, mut prefs, id) = setup();
+        let mut add = |model: &str, scope| {
+            let mut draft = ServiceDraft::new(ServicePurpose::Ai);
+            draft.protocol = ServiceProtocol::OllamaChat;
+            draft.address = "http://127.0.0.1:11434".into();
+            draft.model = model.into();
+            let draft = prefs.commit_service_draft(draft, None).unwrap();
+            let verified = Store::verify_credential(prefs.vault().as_ref(), None).unwrap();
+            prefs
+                .commit_publication(&draft.id, scope, verified)
+                .unwrap()
+        };
+        let main = add("main", BindingScope::Defaults);
+        let spare = add("spare", BindingScope::Saved);
+        let mut generation = prefs.generation().clone();
+        generation.ai.enabled = true;
+        generation.options.provider = Some(AsrProvider::Cpu);
+        prefs.save_generation(generation).unwrap();
+        prefs.set_backup_service(&spare.id, true).unwrap();
+        let task = ws.state.task(&id).unwrap();
+        let (request, _) =
+            execution_request(&prefs, &ws.state, task, &HashMap::new(), AsrProvider::Cpu).unwrap();
+        assert_eq!(request.config.llm.model, "main");
+        assert_eq!(request.config.llm.backups[0].model, "spare");
+        assert_eq!(
+            request.service_versions,
+            [
+                ("llm".to_owned(), main.id),
+                ("llm-backup-1".to_owned(), spare.id)
+            ]
+            .into()
+        );
     }
 
     #[test]
