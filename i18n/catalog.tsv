@@ -1627,7 +1627,7 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 输入与任务记录尚未恢复	输入与任务记录尚未恢复	Input and task records have not yet been restored	輸入與任務記錄尚未恢復	入力とタスクの記録はまだ復元されていません
 输入与输出 / Input and output	输入与输出	Input and output	輸入與輸出	入力と出力
 输入和任务记录无法读取，原文件已保留	输入和任务记录无法读取，原文件已保留	Input and task records cannot be read, the original files have been retained	輸入和任務記錄無法讀取，原檔案已保留	入力およびタスクのレコードを読み取ることができません。元のファイルは保持されています。
-输出根目录（每个视频一份笔记，在 平台/ID/ 下）/ Output root (one note per video, under platform/ID/)	输出根目录（每个视频一份笔记，在 平台/ID/ 下）	Output root (one note per video, under platform/ID/)	輸出根資料夾（每個影片一份筆記，在 平台/ID/ 下）	出力ルートフォルダー（動画ごとに 1 つのノートを プラットフォーム/ID/ に保存）
+输出根目录（每个视频一份笔记，在 <网站>/<编码>/ 下）/ Output root (one note per video, under <site>/<code>/)	输出根目录（每个视频一份笔记，在 <网站>/<编码>/ 下）	Output root (one note per video, under <site>/<code>/)	輸出根資料夾（每個影片一份筆記，在 <網站>/<編碼>/ 下）	出力ルートフォルダー（動画ごとに 1 つのノートを <サイト>/<コード>/ に保存）
 输出格式，逗号分隔 / Output formats, comma-separated: md,html,json	输出格式，逗号分隔	Output formats, comma-separated: md,html,json	輸出格式，逗號分隔	出力形式（カンマ区切り）: md,html,json
 迁移副本中的任务身份已经变化，未覆盖 / Copied task identity changed; not overwritten	迁移副本中的任务身份已经变化，未覆盖	Copied task identity changed; not overwritten	遷移副本中的任務身分已經變化，未覆蓋	移行コピー内のタスク ID が変更されたため、上書きしませんでした
 运行检查	运行检查	Run checks	執行檢查	チェックを実行
