@@ -17,12 +17,12 @@ use gpui_kit_material::{
     motion,
     prelude::{
         ButtonIconPosition, ButtonSize, ButtonTone, ButtonVariant, CONTROL_HEIGHT, CardVariant,
-        ConnectedButtonGroup, FilterChip, IconButton, IconButtonVariant, ListDensity, ListItem,
-        ListLeading, MaterialCard, MaterialMenu, MaterialMenuItem, MaterialSideSheet,
-        MaterialTooltip, NoticeKind, RADIUS_LARGE, RADIUS_SMALL, SearchField, SearchFieldStyle,
-        StatusKind, TEXT_AUX, TEXT_BODY, TILE_GAP, TILE_RADIUS, TileScale, Tint, TypeRole,
-        accessible_text, color, disclosure_chevron, list_corners, material_button, media_label,
-        notice_banner, progress, rem, spinner, status_chip, tile, tile_chevron, tinted_icon,
+        ConnectedButtonGroup, FilterChip, IconButton, IconButtonVariant, LinearProgress,
+        ListDensity, ListItem, ListLeading, MaterialCard, MaterialMenu, MaterialMenuItem,
+        MaterialSideSheet, MaterialTooltip, NoticeKind, RADIUS_LARGE, RADIUS_SMALL, SearchField,
+        SearchFieldStyle, StatusKind, TEXT_AUX, TEXT_BODY, TILE_GAP, TILE_RADIUS, TileScale, Tint,
+        TypeRole, accessible_text, color, disclosure_chevron, list_corners, material_button,
+        media_label, notice_banner, rem, spinner, status_chip, tile, tile_chevron, tinted_icon,
     },
     tokens::shape::OuterCorners,
 };
@@ -2008,11 +2008,7 @@ impl Desktop {
     }
 
     /// Queued and running tasks on Home, without replacing the source input.
-    pub fn workbench_active_tasks_section(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    pub fn workbench_active_tasks_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         use crate::workspace::TaskStatus;
         let followed = self.followed_task.as_deref();
         let tasks: Vec<_> = self
@@ -2094,7 +2090,6 @@ impl Desktop {
                                 .children(self.task_status_lines(
                                     task,
                                     &format!("workbench-task-{cancel}"),
-                                    window,
                                     cx,
                                 )),
                         )
@@ -2149,7 +2144,6 @@ impl Desktop {
         &self,
         task: &crate::workspace::TaskRecord,
         key: &str,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         use crate::workspace::TaskStatus;
@@ -2202,12 +2196,16 @@ impl Desktop {
                 .into_any_element(),
         ];
         if let Some(fraction) = fraction.filter(|_| active) {
-            lines.push(progress(
-                SharedString::from(format!("{key}-progress")),
-                fraction,
-                window,
-                cx,
-            ));
+            lines.push(
+                LinearProgress::new(
+                    SharedString::from(format!("{key}-progress")),
+                    status.clone(),
+                )
+                .value(Some(fraction))
+                // As on the task's own card.
+                .stop_indicator(false)
+                .into_any_element(),
+            );
         }
         lines
     }

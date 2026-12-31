@@ -1933,7 +1933,7 @@ impl Desktop {
             .children(candidates)
             .children(card)
             .children(issue_banner);
-        let active = self.workbench_active_tasks_section(window, cx);
+        let active = self.workbench_active_tasks_section(cx);
         let recent = self
             .recent_notes_section(cx)
             .map(|recent| motion::enter("home-recent-notes", recent));
