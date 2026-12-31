@@ -1556,7 +1556,10 @@ impl TasksPage {
                         SharedString::from(format!("task-progress-{id}")),
                         current.map_or("", |stage| stage.title.as_str()).to_owned(),
                     )
-                    .value(current.and_then(|stage| stage.fraction)),
+                    .value(current.and_then(|stage| stage.fraction))
+                    // The lines below say how far the stage is; the dot at the track's
+                    // end read as a stray pixel beside the card's actions.
+                    .stop_indicator(false),
                 )
                 .children(lines.iter().enumerate().map(|(index, line)| {
                     let key = if index == 0 {
