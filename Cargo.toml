@@ -68,6 +68,8 @@ security-framework = "3.7"
 embed-resource = "3.0"
 mirror-fetch = { version = "0.1", features = ["ip-lookup"] }
 slide-detect = "0.1"
+# The comparison slide-detect uses, for pictures it is not asked about again.
+image-compare = { version = "0.5", default-features = false }
 subtitle-parse = { version = "0.1", features = ["serde"] }
 
 [profile.dev]

@@ -128,6 +128,32 @@ fn stable_mode_waits_for_settled_state() {
     assert_eq!(onsets(&cfg, &video), [0.0, 4.0]);
 }
 
+/// The black picture between two scenes is no screenshot, and neither is the scene
+/// that returns after it.
+#[test]
+fn black_pictures_between_scenes_are_left_out() {
+    if !common::ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("synthetic.mp4");
+    make_video(
+        &video,
+        16,
+        &[
+            ("black", 3.25, 6.25),
+            ("gray", 6.25, 9.25),
+            ("black", 9.25, 12.25),
+            ("gray", 12.25, 16.),
+        ],
+    );
+    let cfg = course2md::config::PipelineConfig {
+        cooldown: 1.0,
+        ..test_cfg(&video, dir.path())
+    };
+    assert_eq!(onsets(&cfg, &video), [0.0, 6.5]);
+}
+
 /// Footage that keeps moving never holds a picture long enough for stable mode. It
 /// still yields screenshots, one per cooldown, instead of failing the whole step.
 #[test]

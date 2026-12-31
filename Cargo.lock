@@ -1094,6 +1094,8 @@ dependencies = [
  "c2m-protocol",
  "c2m-source",
  "clap",
+ "image",
+ "image-compare",
  "serde",
  "serde_json",
  "slide-detect",
