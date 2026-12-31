@@ -34,13 +34,16 @@
   --t-teal-bg: #B8EAF5; --t-teal-fg: #00596A;
   --t-violet-bg: #E6DEFF; --t-violet-fg: #4F3A99;
   --t-gray-bg: #E1E4ED; --t-gray-fg: #1A1B20;
+  --app: #EDF1F7;
+  --app-card: #FBFCFF;
   --band: #2B5BB5;
   --band-row: #3D6CC4;
   --band-text: #FFFFFF;
   --band-soft: rgba(255, 255, 255, 0.9);
   --shadow-card: 0 12px 32px rgba(14, 47, 107, 0.16);
   --shadow-front: 0 24px 56px rgba(14, 47, 107, 0.24);
-  --shadow-window: 0 1px 2px rgba(26, 27, 32, 0.06), 0 28px 72px rgba(14, 47, 107, 0.20), inset 0 0 0 1px rgba(196, 198, 208, 0.7);
+  --shadow-window: 0 1px 2px rgba(26, 27, 32, 0.06), 0 28px 72px rgba(14, 47, 107, 0.20);
+  --window-line: rgba(196, 198, 208, 0.7);
   --shadow-menu: 0 2px 6px rgba(26, 27, 32, 0.12), 0 12px 32px rgba(26, 27, 32, 0.14);
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
@@ -79,13 +82,16 @@
     --t-teal-bg: #0E4A55; --t-teal-fg: #B8EAF5;
     --t-violet-bg: #3B2F6E; --t-violet-fg: #E6DEFF;
     --t-gray-bg: #33363E; --t-gray-fg: #E2E2E9;
+    --app: #1A1E26;
+    --app-card: #292D36;
     --band: #1E3A70;
     --band-row: #29498A;
     --band-text: #FFFFFF;
     --band-soft: rgba(255, 255, 255, 0.9);
     --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.45);
     --shadow-front: 0 24px 56px rgba(0, 0, 0, 0.55);
-    --shadow-window: 0 1px 2px rgba(0, 0, 0, 0.4), 0 28px 72px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    --shadow-window: 0 1px 2px rgba(0, 0, 0, 0.4), 0 28px 72px rgba(0, 0, 0, 0.55);
+    --window-line: rgba(255, 255, 255, 0.12);
     --shadow-menu: 0 2px 6px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5);
   }
 }
@@ -130,6 +136,8 @@ img { display: block; }
 .mono { font-family: var(--mono); }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 [hidden] { display: none !important; }
+/* A phrase that a line never breaks inside, unless it is longer than the line. */
+.ph { display: inline-block; }
 .container { max-width: 1200px; margin: 0 auto; padding: 0 24px; box-sizing: border-box; width: 100%; }
 .app-icon { width: 36px; height: 36px; }
 .app-icon-sm { width: 24px; height: 24px; }
@@ -207,7 +215,10 @@ html:lang(zh) .step-body { line-height: 1.65; }
 .story-bar span { display: block; height: 4px; border-radius: 2px; background: var(--primary); width: 0; transition: width .2s linear; }
 .sample-note { margin: 10px 14px 0; font-size: 12px; color: var(--muted); }
 
-.story-window { flex: 1 1 auto; min-width: 0; position: relative; height: 620px; border-radius: 32px; background: var(--bg); box-shadow: var(--shadow-window); overflow: hidden; }
+.story-window { flex: 1 1 auto; min-width: 0; position: relative; border-radius: 32px; background: var(--app); box-shadow: var(--shadow-window); overflow: hidden; }
+/* As high as the title bar and a whole picture of the app (1600 × 1095). */
+.story-window::before { content: ""; display: block; padding-top: calc(68.44% + 44px); }
+.story-window::after { content: ""; position: absolute; inset: 0; z-index: 4; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--window-line); pointer-events: none; }
 .traffic { position: absolute; top: 0; left: 0; right: 0; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 18px; z-index: 3; }
 .dot { width: 12px; height: 12px; border-radius: 6px; background: #FF5F57; }
 .dot-y { background: #FEBC2E; }
@@ -238,7 +249,9 @@ html:lang(zh) .step-body { line-height: 1.65; }
 .shot.is-on { opacity: 1; transform: none; }
 .shot img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
 .shot span { position: absolute; left: 4px; bottom: 4px; padding: 0 5px; border-radius: 4px; background: rgba(26, 27, 32, 0.82); color: #FFFFFF; font-size: 10px; font-weight: 600; line-height: 16px; }
-.transcript { flex: 1; min-height: 0; border-radius: 20px; background: var(--surface); padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.transcript { flex: 1; min-height: 0; border-radius: 20px; background: var(--app-card); padding: 14px 18px; display: flex; flex-flow: column wrap; align-content: flex-start; gap: 6px 32px; overflow: hidden; }
+/* A line that does not fit whole goes to a second column, out of sight. */
+.transcript > * { box-sizing: border-box; width: 100%; }
 .sub-head { font-size: 12px; font-weight: 600; color: var(--muted); padding-bottom: 4px; }
 .sub-line { display: flex; gap: 10px; font-size: 14px; line-height: 1.55; opacity: 0; transform: translateY(8px); transition: opacity .3s ease, transform .3s ease; }
 .sub-line.is-on { opacity: 1; transform: none; }
@@ -249,7 +262,7 @@ html:lang(zh) .step-body { line-height: 1.65; }
 .export-menu { width: 340px; padding: 8px 0; border-radius: 18px; background: var(--surface-2); box-shadow: var(--shadow-menu); display: flex; flex-direction: column; }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 16px; font-size: 14px; background: transparent; transition: background .3s; }
 .menu-item.is-hi { background: var(--tonal); }
-.files { width: 320px; border-radius: 24px; background: var(--surface); padding: 18px 22px; font-size: 13px; line-height: 2.1; }
+.files { width: 320px; border-radius: 24px; background: var(--app-card); padding: 18px 22px; font-size: 13px; line-height: 2.1; }
 .files-head { font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--muted); line-height: 1.5; padding-bottom: 6px; }
 .file { display: flex; align-items: center; gap: 10px; opacity: 0; transform: translateX(-8px); transition: opacity .35s ease, transform .35s ease; }
 .file.is-on { opacity: 1; transform: none; }
@@ -266,7 +279,7 @@ html:lang(zh) .step-body { line-height: 1.65; }
 .lede { margin: 0; font-size: 17px; line-height: 1.7; color: var(--muted); max-width: 760px; }
 
 /* Features */
-.feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.feature-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .feature { background: var(--surface); border-radius: 32px; padding: 28px; display: flex; flex-direction: column; gap: 14px; }
 .f-icon { width: 56px; height: 56px; border-radius: 28px; display: flex; align-items: center; justify-content: center; }
 .f-blue { background: var(--t-blue-bg); color: var(--t-blue-fg); }
@@ -282,6 +295,7 @@ html:lang(zh) .step-body { line-height: 1.65; }
 
 /* Real app gallery */
 .app-shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.app-shots-wide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .app-shot { margin: 0; display: flex; flex-direction: column; gap: 12px; }
 .app-shot picture { display: block; border-radius: 20px; overflow: hidden; box-shadow: var(--shadow-card), inset 0 0 0 1px var(--line); background: var(--surface); }
 .app-shot img { width: 100%; height: auto; }
@@ -359,7 +373,6 @@ html:lang(zh) .step-body { line-height: 1.65; }
 .term-body .caret { color: #ADC6FF; }
 .t-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #C4C6D0; }
 .t-line.t-done { color: #8FD9A0; }
-.t-line.t-tip { color: #8E9099; }
 
 /* FAQ */
 .faq { display: flex; flex-direction: column; gap: 2px; }
@@ -386,17 +399,30 @@ html:lang(zh) .step-body { line-height: 1.65; }
 
 /* Breakpoints ---------------------------------------------------------------- */
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
+  .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .story-grid { flex-direction: column; gap: 12px; padding: 12px 16px; }
   .story-steps { flex: none; max-width: none; width: 100%; }
   .story-steps h2 { display: none; }
   .story-step-idle { display: none !important; }
   .story-step-on { padding: 10px 12px; }
   .sample-note { display: none; }
-  .story-window { width: 100%; height: min(480px, calc(100svh - 210px)); border-radius: 24px; }
-  .sc-home img { object-position: 50% 0; }
-  .sc-reader img { object-position: 100% 0; }
+  /* No higher than what the step above it leaves of the pinned area. */
+  .story-window { flex: none; width: min(100%, (min(100svh, 900px) - 230px) * 1.461); border-radius: 24px; }
+}
+
+@media (max-width: 900px) {
   .hero-fan { height: 320px; }
+  .app-shots { grid-template-columns: 1fr; row-gap: 32px; }
+  .reqs dl { grid-template-columns: 1fr; gap: 2px; }
+  .reqs dd { margin-bottom: 10px; }
+}
+
+/* Phones: a narrow window of the app, from the top. */
+@media (max-width: 520px) {
+  /* No higher than the picture (1080 × 1318) is at this width, or its sides are cut. */
+  .story-window { width: 100%; height: min(480px, 100svh - 210px, (100vw - 32px) * 1.22 + 44px); }
+  .story-window::before { display: none; }
   .sc-shots { padding: 12px 16px 16px; gap: 10px; }
   .shots-head { padding-left: 0; gap: 8px; }
   .shots-label { font-size: 14px; }
@@ -406,9 +432,41 @@ html:lang(zh) .step-body { line-height: 1.65; }
   .export-menu { width: 100%; padding: 4px 0; }
   .menu-item { min-height: 38px; font-size: 13px; }
   .files { width: auto; align-self: stretch; padding: 12px 16px; line-height: 1.9; }
-  .app-shots { grid-template-columns: 1fr; }
-  .reqs dl { grid-template-columns: 1fr; gap: 2px; }
-  .reqs dd { margin-bottom: 10px; }
+  /* The same height for every step, so that the window stays in place. */
+  .story-step-on { min-height: 132px; box-sizing: border-box; }
+}
+@media (max-width: 374px) {
+  .story-step-on { min-height: 157px; }
+}
+
+@media (max-width: 520px) and (max-height: 600px) {
+  .transcript { display: none; }
+  .menu-item { min-height: 28px; }
+  .files { padding: 8px 16px; line-height: 1.6; }
+}
+@media (max-width: 374px) {
+  .files { font-size: 11.5px; padding-left: 12px; padding-right: 12px; }
+  .file { gap: 6px; }
+}
+
+/* Where the window is too small for the scenes that are not pictures. */
+@media (min-width: 521px) and (max-width: 700px) and (min-height: 560px),
+       (min-width: 521px) and (max-width: 1100px) and (min-height: 560px) and (max-height: 710px) {
+  .sc-shots, .sc-export { zoom: 0.66; inset: 67px 0 0; }
+}
+
+/* Short windows, such as a phone on its side: the step beside a small demo. */
+@media (max-height: 559px) and (min-width: 521px) {
+  .js .story-pin { height: 100svh; }
+  .story-grid { flex-direction: row; gap: 16px; padding: 12px 16px; justify-content: center; }
+  .story-steps { flex: 0 1 260px; }
+  .story-steps h2, .sample-note { display: none; }
+  .story-step-idle { display: none !important; }
+  .story-window { flex: none; width: min(60%, (100svh - 68px) * 1.461); border-radius: 20px; }
+  .sc-shots, .sc-export { zoom: 0.55; inset: 80px 0 0; }
+}
+@media (max-height: 559px) and (min-width: 521px) and (max-width: 640px) {
+  .sc-shots, .sc-export { zoom: 0.42; inset: 105px 0 0; }
 }
 
 @media (max-width: 640px) {
@@ -433,6 +491,7 @@ html:lang(zh) .step-body { line-height: 1.65; }
   .grow { padding: 32px 22px; border-radius: 32px; }
   .story-step-on > span:last-child > span:first-child { font-size: 17px; }
   .nudge-link { display: none; }
+  .feature-grid { grid-template-columns: 1fr; }
   .hero-fan { height: 260px; }
   .tile-top, .tile-bottom, .tile-top.tight, .tile-bottom.roomy, .reqs { padding: 20px; }
   .whats-new { flex-direction: column; gap: 8px; }

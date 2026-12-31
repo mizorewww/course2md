@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>course2md · 把课程视频变成图文笔记</title>
-<script src="../assets/lang.js?v=2.0.6"></script>
+<script src="../assets/lang.js"></script>
 <meta name="description" content="course2md 是免费开源的桌面应用（macOS、Windows、Linux），把 YouTube、Bilibili 和本地的课程视频整理成图文笔记：画面一换就截一张图，下面是讲解的话。">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#EEF1F8" media="(prefers-color-scheme: light)">
@@ -31,9 +31,9 @@
 <meta name="twitter:title" content="course2md · 把课程视频变成图文笔记">
 <meta name="twitter:description" content="免费的桌面应用，把 YouTube、Bilibili 和本地课程视频整理成可以阅读、查找和保存的图文笔记。">
 <meta name="twitter:image" content="https://vibewatching.xyz/images/og-zh.png">
-<link rel="stylesheet" href="../assets/site.css?v=2.0.6">
-<script src="../assets/site.js?v=2.0.6"></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "course2md", "description": "把课程视频整理成图文并茂的 Markdown 笔记。", "url": "https://vibewatching.xyz/zh/", "applicationCategory": "EducationalApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "2.0.1", "downloadUrl": "https://github.com/mizorewww/course2md/releases/latest", "license": "https://opensource.org/licenses/MIT", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://vibewatching.xyz/images/og-zh.png", "inLanguage": "zh-CN"}</script>
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "course2md", "description": "把课程视频整理成图文并茂的 Markdown 笔记。", "url": "https://vibewatching.xyz/zh/", "applicationCategory": "EducationalApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "{{version}}", "downloadUrl": "https://github.com/mizorewww/course2md/releases/latest", "license": "https://opensource.org/licenses/MIT", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://vibewatching.xyz/images/og-zh.png", "inLanguage": "zh-CN"}</script>
 </head>
 <body>
 <div class="page">
@@ -47,7 +47,7 @@
 <a href="#story" class="nav-link nav-more">怎么用</a>
 <a href="#download" class="nav-link">下载</a>
 <a href="#faq" class="nav-link nav-more">常见问题</a>
-<a href="https://github.com/mizorewww/course2md/wiki" class="nav-link nav-more">文档</a>
+<a href="https://github.com/mizorewww/course2md/blob/main/readme.zh.md" class="nav-link nav-more">文档</a>
 <a href="../?lang=en" hreflang="en" lang="en" class="nav-link nav-lang"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.500 14.500 0 0 0 0 20 14.500 14.500 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>English</a>
 <a href="https://github.com/mizorewww/course2md" class="nav-link nav-gh" aria-label="GitHub"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg><span class="label">GitHub</span></a>
 </nav>
@@ -59,9 +59,9 @@
 <div class="hero-copy">
 <div class="badges">
 <span class="badge"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>免费开源 · MIT 许可</span>
-<a class="badge" href="https://github.com/mizorewww/course2md/releases/tag/v2.0.1"><strong>2.0.1</strong>更新内容</a>
+<a class="badge" href="https://github.com/mizorewww/course2md/releases/tag/v{{version}}"><strong>{{version}}</strong>更新内容</a>
 </div>
-<h1>把课程视频变成图文笔记</h1>
+<h1><span class="ph">把课程视频</span><span class="ph">变成图文笔记</span></h1>
 <p class="subhead">看过的课，随时翻得回来</p>
 <p class="lead">course2md 把一整节课整理成一份图文讲义：画面一换就截一张图，下面是老师讲这一页时说的话。YouTube 和 Bilibili 的视频，每一节都能跳回原视频的那一刻。</p>
 <p class="lead-short">每页幻灯片一张截图，下面是老师讲的话。</p>
@@ -106,7 +106,7 @@
 <div class="story-steps">
 <h2 id="story-title">示例课程 · 线性代数：特征值与特征向量</h2>
 <button type="button" class="step story-step-on" aria-current="step"><span class="step-n">1</span><span class="step-text"><span class="step-title">粘贴链接</span><span class="step-body">粘贴 YouTube 或 Bilibili 链接，或者把本地视频拖进窗口。先确认标题、时长和文字来源，再开始转换。</span></span></button>
-<button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">2</span><span class="step-text"><span class="step-title">截图和讲解</span><span class="step-body">画面一换就截一张图，讲解的话放在下面。视频有字幕就直接用字幕，没有再在本机识别语音。</span></span></button>
+<button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">2</span><span class="step-text"><span class="step-title">截图和讲解</span><span class="step-body">画面一换就截一张图，讲解的话放在下面。视频有字幕就直接用字幕，没有字幕时，再在本机识别语音。</span></span></button>
 <button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">3</span><span class="step-text"><span class="step-title">像翻幻灯片一样读</span><span class="step-body">全文查找；开启 AI 摘要后还有目录。每页截图那一节都能从对应时间打开原视频。</span></span></button>
 <button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">4</span><span class="step-text"><span class="step-title">带走你的笔记</span><span class="step-body">笔记以 Markdown 加截图保存在你的电脑上。可以导出含截图的 .zip、单个网页文件或 JSON，也可以直接复制文字。</span></span></button>
 <div aria-hidden="true" class="story-bar"><span></span></div>
@@ -117,7 +117,7 @@
 <div aria-hidden="true" class="traffic"><span class="dot"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
 
 <div aria-hidden="false" class="scene sc-app sc-home is-on">
-<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/home-dark-480.avif 480w, ../images/app/zh/home-dark-960.avif 960w, ../images/app/zh/home-dark-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/home-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/home-light-480.avif 480w, ../images/app/zh/home-light-960.avif 960w, ../images/app/zh/home-light-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><img src="../images/app/zh/home-light-960.jpg" width="1600" height="1095" alt="course2md 主页：已预览的视频" loading="lazy" decoding="async"></picture>
+<picture><source media="(max-width: 520px) and (prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/home-narrow-dark-720.avif 720w, ../images/app/zh/home-narrow-dark-1080.avif 1080w" sizes="100vw"><source media="(max-width: 520px)" type="image/avif" srcset="../images/app/zh/home-narrow-light-720.avif 720w, ../images/app/zh/home-narrow-light-1080.avif 1080w" sizes="100vw"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/home-dark-480.avif 480w, ../images/app/zh/home-dark-960.avif 960w, ../images/app/zh/home-dark-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/home-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/home-light-480.avif 480w, ../images/app/zh/home-light-960.avif 960w, ../images/app/zh/home-light-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><img src="../images/app/zh/home-light-960.jpg" width="1600" height="1095" alt="course2md 主页：已预览的视频" loading="lazy" decoding="async"></picture>
 </div>
 
 <div aria-hidden="true" class="scene sc-shots">
@@ -147,7 +147,7 @@
 </div>
 
 <div aria-hidden="true" class="scene sc-app sc-reader">
-<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/reader-dark-480.avif 480w, ../images/app/zh/reader-dark-960.avif 960w, ../images/app/zh/reader-dark-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/reader-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/reader-light-480.avif 480w, ../images/app/zh/reader-light-960.avif 960w, ../images/app/zh/reader-light-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><img src="../images/app/zh/reader-light-960.jpg" width="1600" height="1095" alt="阅读器：带摘要、目录和排版公式的示例课程笔记" loading="lazy" decoding="async"></picture>
+<picture><source media="(max-width: 520px) and (prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/reader-narrow-dark-720.avif 720w, ../images/app/zh/reader-narrow-dark-1080.avif 1080w" sizes="100vw"><source media="(max-width: 520px)" type="image/avif" srcset="../images/app/zh/reader-narrow-light-720.avif 720w, ../images/app/zh/reader-narrow-light-1080.avif 1080w" sizes="100vw"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/reader-dark-480.avif 480w, ../images/app/zh/reader-dark-960.avif 960w, ../images/app/zh/reader-dark-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/reader-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/reader-light-480.avif 480w, ../images/app/zh/reader-light-960.avif 960w, ../images/app/zh/reader-light-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><img src="../images/app/zh/reader-light-960.jpg" width="1600" height="1095" alt="阅读器：带摘要、目录和排版公式的示例课程笔记" loading="lazy" decoding="async"></picture>
 </div>
 
 <div aria-hidden="true" class="scene sc-export">
@@ -171,12 +171,12 @@
 </section>
 
 <section id="features" aria-labelledby="features-title" class="container section">
-<h2 id="features-title" class="reveal h2">一节课，从「看过」变成「能用」</h2>
+<h2 id="features-title" class="reveal h2"><span class="ph">一节课，</span><span class="ph">从「看过」</span><span class="ph">变成「能用」</span></h2>
 <div class="feature-grid">
 <article class="reveal feature">
 <span aria-hidden="true" class="f-icon f-blue"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"></rect><path d="M7 15h4M15 15h2M7 11h2M13 11h4"></path></svg></span>
 <h3>有字幕先用字幕</h3>
-<p>视频自带字幕时直接使用，无需语音识别。</p>
+<p>视频自带字幕时直接使用。没有字幕就在本机识别语音，语言自动判断。</p>
 </article>
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-orange"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg></span>
@@ -195,13 +195,13 @@
 </article>
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-gray"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg></span>
-<h3>AI 用你自己的，也可以不用</h3>
-<p>任意 OpenAI 兼容服务、本机 Ollama 或你的 ChatGPT 订阅。默认关闭。</p>
+<h3>AI 自选，也可不用</h3>
+<p>任意 OpenAI 兼容服务、本机 Ollama 或你的 ChatGPT 订阅。限流或额度用完时，由备用服务接着做。AI 默认关闭。</p>
 </article>
 <article class="reveal-3 feature">
 <span aria-hidden="true" class="f-icon f-pink"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h11"></path><path d="M10 12h11"></path><path d="M10 18h11"></path><path d="m3 6 1 1 2-2"></path><path d="m3 12 1 1 2-2"></path><path d="m3 18 1 1 2-2"></path></svg></span>
 <h3>一次排好一整门课</h3>
-<p>Bilibili 多 P 视频和播放列表可以一次多选加入队列。任务在后台运行，可以暂停、继续和调整顺序。</p>
+<p>Bilibili 多 P 视频和播放列表可以一次多选加入队列。任务在后台运行，可以暂停、继续和调整顺序；在 macOS 和 Windows 上，关掉窗口也不会停。</p>
 </article>
 <article class="reveal feature">
 <span aria-hidden="true" class="f-icon f-yellow"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg></span>
@@ -211,10 +211,20 @@
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-green"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r="1" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r="1" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r="1" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.640 1.640 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path></svg></span>
 <h3>按你的习惯</h3>
-<p>10 套浅色和深色主题、可调字号，界面支持 English、简体中文、繁體中文和日本語。</p>
+<p>10 套浅色和深色主题，界面可在 75% 到 200% 之间缩放，支持 English、<span class="ph">简体中文</span>、<span class="ph">繁體中文</span>和<span class="ph">日本語</span>。</p>
 </article>
 </div>
 <h3 class="shots-title">看看应用的其他部分</h3>
+<div class="app-shots app-shots-wide">
+<figure class="reveal app-shot">
+<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/screenshots-dark-480.avif 480w, ../images/app/zh/screenshots-dark-960.avif 960w, ../images/app/zh/screenshots-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/screenshots-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/screenshots-light-480.avif 480w, ../images/app/zh/screenshots-light-960.avif 960w, ../images/app/zh/screenshots-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><img src="../images/app/zh/screenshots-light-960.jpg" width="1600" height="1095" alt="截图视图：课程幻灯片网格" loading="lazy" decoding="async"></picture>
+<figcaption><strong>每一页，一眼看完</strong>「截图」视图把整节课排成网格。</figcaption>
+</figure>
+<figure class="reveal-2 app-shot">
+<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/viewer-dark-480.avif 480w, ../images/app/zh/viewer-dark-960.avif 960w, ../images/app/zh/viewer-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/viewer-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/viewer-light-480.avif 480w, ../images/app/zh/viewer-light-960.avif 960w, ../images/app/zh/viewer-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><img src="../images/app/zh/viewer-light-960.jpg" width="1600" height="1095" alt="放大的幻灯片和这一页对应的讲解" loading="lazy" decoding="async"></picture>
+<figcaption><strong>放大看一页</strong>缩放、拖动幻灯片，旁边就是老师讲这一页时说的话。</figcaption>
+</figure>
+</div>
 <div class="app-shots">
 <figure class="reveal app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/library-dark-480.avif 480w, ../images/app/zh/library-dark-960.avif 960w, ../images/app/zh/library-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/library-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/library-light-480.avif 480w, ../images/app/zh/library-light-960.avif 960w, ../images/app/zh/library-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="../images/app/zh/library-light-960.jpg" width="1600" height="1095" alt="笔记库：文件夹树和笔记卡片" loading="lazy" decoding="async"></picture>
@@ -222,11 +232,11 @@
 </figure>
 <figure class="reveal-2 app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/tasks-dark-480.avif 480w, ../images/app/zh/tasks-dark-960.avif 960w, ../images/app/zh/tasks-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/tasks-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/tasks-light-480.avif 480w, ../images/app/zh/tasks-light-960.avif 960w, ../images/app/zh/tasks-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="../images/app/zh/tasks-light-960.jpg" width="1600" height="1095" alt="任务页：正在进行的转换" loading="lazy" decoding="async"></picture>
-<figcaption><strong>任务</strong>暂停、继续、调整顺序；失败时只补做失败的部分。</figcaption>
+<figcaption><strong>任务</strong>一个视频一个任务。可以暂停、继续、调整顺序；失败时只补做失败的部分。</figcaption>
 </figure>
 <figure class="reveal-3 app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="../images/app/zh/settings-dark-480.avif 480w, ../images/app/zh/settings-dark-960.avif 960w, ../images/app/zh/settings-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="../images/app/zh/settings-dark-960.jpg"><source type="image/avif" srcset="../images/app/zh/settings-light-480.avif 480w, ../images/app/zh/settings-light-960.avif 960w, ../images/app/zh/settings-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="../images/app/zh/settings-light-960.jpg" width="1600" height="1095" alt="外观设置：主题预览" loading="lazy" decoding="async"></picture>
-<figcaption><strong>主题</strong>10 套浅色和深色主题，可调字号和减少动态效果。</figcaption>
+<figcaption><strong>主题</strong>10 套浅色和深色主题，可缩放界面、减少动态效果。</figcaption>
 </figure>
 </div>
 </section>
@@ -234,8 +244,8 @@
 <section aria-labelledby="privacy-title" class="container">
 <div class="grow">
 <div class="privacy-copy">
-<h2 id="privacy-title" class="h2">音频默认不离开你的电脑</h2>
-<p>语音识别默认在本机完成。只有你主动选择云端语音服务或 AI 服务时，才会把音频或文字发送出去。</p>
+<h2 id="privacy-title" class="h2"><span class="ph">音频默认</span><span class="ph">不离开你的电脑</span></h2>
+<p>语音识别默认在本机完成。只有你主动选择云端语音服务或 AI 服务时，才会把音频、文字或截图发送出去。</p>
 </div>
 <div class="privacy-list">
 <div class="privacy-row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg><span>本机识别</span><span>默认</span></div>
@@ -250,7 +260,7 @@
 <h2 id="download-title" class="h2">下载桌面版</h2>
 <p class="lede">转换视频所需的工具都已内置。第一次在本机识别语音时会下载 1–2.4 GB 的语音模型。</p>
 </div>
-<p class="whats-new"><span class="ver">2.0</span><span><strong>course2md 2.0</strong> 重做了桌面应用：先预览再转换、可暂停和调整顺序的后台任务、带文件夹的笔记库、公式排版的阅读器，以及四种界面语言。<a href="https://github.com/mizorewww/course2md/releases/tag/v2.0.1">发布说明</a></span></p>
+<p class="whats-new"><span class="ver">3.0</span><span><strong>course2md 3.0</strong> 里，一个视频只有一个任务和一份笔记，中断后接着做，不用从头来。AI 服务可以设置备用，校对和摘要跟随视频本身的语言，整个界面可以缩放，Windows 也有了安装程序。<a href="https://github.com/mizorewww/course2md/releases/tag/v{{version}}">发布说明</a></span></p>
 <div class="tab-row">
 <div role="tablist" aria-label="平台" id="platform-tabs" class="seg seg-platform">
 <button type="button" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS</button>
@@ -273,11 +283,11 @@
 
 <div id="panel-windows" role="tabpanel" aria-labelledby="tab-windows" class="panel" hidden>
 <div class="tile tile-top">
-<span class="tile-label"><strong>Windows · x64</strong><span>便携版：解压到一个固定的文件夹，运行 course2md-desktop.exe</span></span>
-<a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip" class="dl-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>下载 ZIP</a>
+<span class="tile-label"><strong>Windows · x64</strong><span>只为当前用户安装，不需要管理员权限，新版本会原地升级</span></span>
+<a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-x64-setup.exe" class="dl-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>下载安装程序</a>
 </div>
 <div class="tile tile-bottom roomy">
-<span class="tile-hint">显卡和 CPU 语音识别需要 Microsoft Visual C++ 运行库；缺少时，「运行检查」会给出微软安装程序的链接。</span>
+<span class="tile-hint">安装程序尚未签名，SmartScreen 会先询问，选择「更多信息 → 仍要运行」。不想安装，也可以<a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip">下载便携版 ZIP</a>，完整解压到固定文件夹后打开 course2md-desktop.exe。</span>
 </div>
 </div>
 
@@ -296,13 +306,13 @@
 <h3>系统要求</h3>
 <dl>
 <dt>macOS</dt><dd>Apple 芯片，macOS 15 及以上</dd>
-<dt>Windows</dt><dd>x64</dd>
+<dt>Windows</dt><dd>x64；用显卡或 CPU 识别语音还需要 <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ 运行库</a></dd>
 <dt>Linux</dt><dd>x86_64，需要可用的 Vulkan 驱动；tar.gz 在 Ubuntu 24.04 上构建</dd>
-<dt>工具</dt><dd>转换视频所需的工具都已内置；AUR 包使用 Arch 自带的 ffmpeg，在本机识别语音需另装可选依赖 llama-cpp。Windows 上用显卡或 CPU 识别语音还需要 Microsoft Visual C++ 2015–2022 运行库。</dd>
+<dt>工具</dt><dd>转换视频所需的工具都已内置；AUR 包使用 Arch 自带的 ffmpeg，在本机识别语音需另装可选依赖 llama-cpp。</dd>
 <dt>磁盘</dt><dd>语音模型 1–2.4 GB，只需下载一次</dd>
 <dt>Intel Mac、Linux ARM64</dt><dd>暂无桌面版，请使用<a href="#cli">命令行版本</a>。</dd>
 </dl>
-<p class="lede">安装细节见<a href="https://github.com/mizorewww/course2md/wiki/GUI-Installation">安装指南</a>。</p>
+<p class="lede">安装细节见<a href="https://github.com/mizorewww/course2md/blob/main/readme.zh.md#安装">安装指南</a>。</p>
 </div>
 </section>
 
@@ -310,14 +320,14 @@
 <div class="reveal cli-copy">
 <span aria-hidden="true" class="f-icon f-gray"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6"></path><path d="M12 19h8"></path></svg></span>
 <h2 id="cli-title" class="h2">也可以在终端里用</h2>
-<p class="lede">命令行版做同样的转换，可以和桌面版同时安装：两者共用 Bilibili、ChatGPT 登录和已下载的语音模型，设置各自独立。适合批量处理、写脚本，也能在 Intel Mac 和 Linux ARM64 上运行。</p>
+<p class="lede">命令行版做同样的转换，可以和桌面版同时安装：两者共用 Bilibili、YouTube、ChatGPT 登录和已下载的语音模型，设置各自独立。适合批量处理、写脚本，也能在 Intel Mac 和 Linux ARM64 上运行。</p>
 <div role="tablist" aria-label="安装方式" id="cli-tabs" class="seg seg-cli">
 <button type="button" role="tab" aria-selected="true" aria-controls="cli-panel">安装脚本</button>
 <button type="button" role="tab" aria-selected="false" aria-controls="cli-panel">Homebrew</button>
 <button type="button" role="tab" aria-selected="false" aria-controls="cli-panel">Arch</button>
 </div>
 <span class="cmd cmd-cli mono" id="cli-panel" role="tabpanel"><span class="prompt">$</span><code id="cli-cmd">curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash</code><button type="button" class="copy" aria-label="复制命令">复制</button></span>
-<a href="https://github.com/mizorewww/course2md/wiki/CLI-Guide" class="guide-link">命令行使用说明<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
+<a href="https://github.com/mizorewww/course2md/blob/main/readme.zh.md#命令行工具" class="guide-link">命令行使用说明<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
 </div>
 
 <div class="reveal-2 term" id="term" role="group" aria-label="示例课程的命令行演示">
@@ -332,12 +342,11 @@
 <div class="t-line">查找字幕…</div>
 <div class="t-line">下载视频…</div>
 <div class="t-line">扫描画面…</div>
-<div class="t-line">生成截图…</div>
 <div class="t-line">提取音频…</div>
 <div class="t-line">识别语音…</div>
+<div class="t-line">生成截图…</div>
 <div class="t-line">生成笔记…</div>
-<div class="t-line t-done">笔记已生成：out/youtube/3f9a…/versions/…/</div>
-<div class="t-line t-tip">提示：运行 course2md llm setup 可开启 AI 校对与摘要</div>
+<div class="t-line t-done">笔记已生成：/Users/you/courses/out/youtube/…</div>
 <div id="term-done"><span class="t-dir">~/courses</span> <span class="t-prompt">❯</span> <span class="caret"></span></div>
 </div>
 </div>
@@ -347,11 +356,12 @@
 <h2 id="faq-title" class="reveal h2">常见问题</h2>
 <div class="faq">
 <details><summary>course2md 免费吗？</summary><p>免费。course2md 以 MIT 许可证开源，不需要账号，没有订阅和广告。</p></details>
-<details><summary>需要注册账号吗？</summary><p>不需要。只有你选择使用的服务才需要登录：部分 Bilibili 视频需要 Bilibili 账号，开启 AI 时需要相应的 AI 服务。</p></details>
+<details><summary>需要注册账号吗？</summary><p>不需要。只有你选择使用的服务才需要登录：部分视频需要 Bilibili 或 YouTube 账号，开启 AI 时需要相应的 AI 服务。</p></details>
 <details><summary>AI 要花钱吗？</summary><p>AI 是可选的，默认关闭。使用 OpenAI 兼容服务时按用量向该服务付费；本机 Ollama 不花钱；ChatGPT 订阅可以通过导入 Codex 登录使用。course2md 本身不收费。</p></details>
-<details><summary>笔记和数据存在哪里？</summary><p>存在你电脑上的笔记库文件夹里：每篇笔记是一个 course.md 文件加上它的截图，随时可以导出网页、.zip 或 JSON。可以在「设置 → 存储」添加其他文件夹。服务密钥保存在系统钥匙串。除非你选择云端语音或 AI 服务，否则不会上传任何内容。</p></details>
-<details><summary>语音模型有多大？</summary><p>Apple 芯片约 1–2.3 GB，其他平台约 2.4 GB，只需下载一次。在中国大陆从国内镜像下载，中断后可以续传。</p></details>
-<details><summary>Bilibili 视频失败或清晰度低</summary><p>在「设置 → 服务与账号 → Bilibili 账号」扫码登录。</p></details>
+<details><summary>笔记和数据存在哪里？</summary><p>存在你电脑上的笔记库文件夹里：每篇笔记是一个 course.md 文件加上它的截图，随时可以导出网页、.zip 或 JSON。可以在「设置 → 存储」添加其他文件夹。服务密钥保存在系统钥匙串；系统没有钥匙串时，保存在设置文件夹里的一个文件中。除非你选择云端语音或 AI 服务，否则不会上传任何内容。</p></details>
+<details><summary>语音模型有多大？</summary><p>Apple 芯片约 1–2.3 GB，其他平台约 2.4 GB，只需下载一次。系统设为中国大陆的地区或时区时，从国内镜像下载。中断后可以续传。</p></details>
+<details><summary>Bilibili 视频失败或清晰度低</summary><p>在「设置 → 服务与账号 → Bilibili 账号」扫码登录，也可以用密码或短信验证码。</p></details>
+<details><summary>YouTube 要求登录</summary><p>在「设置 → 服务与账号 → YouTube 账号」选择你已登录 YouTube 的浏览器。打开 YouTube 视频时会读取它的 Cookie，course2md 不会保存。</p></details>
 </div>
 </section>
 </main>
@@ -360,16 +370,16 @@
 <div class="footer-inner">
 <span class="footer-brand"><img src="../assets/icon-128.png" width="24" height="24" alt="" class="app-icon-sm">course2md</span>
 <span class="footer-gap"></span>
-<a href="https://github.com/mizorewww/course2md/wiki">文档</a>
-<a href="https://github.com/mizorewww/course2md/wiki/Troubleshooting">故障排查</a>
+<a href="https://github.com/mizorewww/course2md/blob/main/readme.zh.md">文档</a>
+<a href="https://github.com/mizorewww/course2md/blob/main/readme.zh.md#常见问题">故障排查</a>
 <a href="https://github.com/mizorewww/course2md/issues">反馈问题</a>
-<a href="https://github.com/mizorewww/course2md/blob/main/CHANGELOG.md">更新记录</a>
+<a href="https://github.com/mizorewww/course2md/releases">发布说明</a>
 <a href="https://github.com/mizorewww/course2md/blob/main/LICENSE">MIT 许可</a>
 <a href="https://github.com/mizorewww/course2md">GitHub</a>
-<p class="footer-privacy">关于隐私：本网站使用不设置 Cookie 的 Cloudflare Web Analytics。为选择模型下载镜像，应用会查询你的 IP 所在的国家或地区，不会发送音频或文字。</p>
+<p class="footer-privacy">关于隐私：本网站用 Cloudflare Web Analytics 统计访问量，它不设置 Cookie。应用本身没有统计功能，按系统的地区和时区选择模型下载镜像。</p>
 </div>
 </footer>
 </div>
-<script type="application/json" id="c2m-data">{"ctas": {"macos": {"label": "下载 macOS 版", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-gui-macos-arm64.dmg", "note": "Apple 芯片 · macOS 15 及以上 · 也可以用 Homebrew 安装"}, "intelmac": {"label": "获取命令行版", "href": "#cli", "note": "桌面版需要 Apple 芯片；Intel Mac 可以使用命令行版。"}, "windows": {"label": "下载 Windows 版", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip", "note": "Windows x64 · 便携版，解压即用"}, "linux": {"label": "获取 Linux 版", "href": "#download", "note": "x86_64 · Arch 用 yay 安装，其他发行版下载 tar.gz"}, "other": {"label": "查看下载方式", "href": "#download", "note": "course2md 是电脑应用，支持 macOS、Windows 和 Linux"}}, "detected": {"macos": "你正在使用 macOS", "windows": "你正在使用 Windows", "linux": "你正在使用 Linux"}, "cliCmds": ["curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash", "brew install mizorewww/tap/course2md", "yay -S course2md-bin"], "cliArg": "https://www.youtube.com/watch?v=…", "copy": "复制", "copied": "已复制"}</script>
+<script type="application/json" id="c2m-data">{"ctas": {"macos": {"label": "下载 macOS 版", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-gui-macos-arm64.dmg", "note": "Apple 芯片 · macOS 15 及以上 · 也可以用 Homebrew 安装"}, "intelmac": {"label": "获取命令行版", "href": "#cli", "note": "桌面版需要 Apple 芯片；Intel Mac 可以使用命令行版。"}, "windows": {"label": "下载 Windows 版", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-x64-setup.exe", "note": "Windows x64 · 只为当前用户安装，不需要管理员权限"}, "linux": {"label": "获取 Linux 版", "href": "#download", "note": "x86_64 · Arch 用 yay 安装，其他发行版下载 tar.gz"}, "other": {"label": "查看下载方式", "href": "#download", "note": "course2md 是电脑应用，支持 macOS、Windows 和 Linux"}}, "detected": {"macos": "你正在使用 macOS", "windows": "你正在使用 Windows", "linux": "你正在使用 Linux"}, "cliCmds": ["curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash", "brew install mizorewww/tap/course2md", "yay -S course2md-bin"], "cliArg": "https://www.youtube.com/watch?v=…", "copy": "复制", "copied": "已复制"}</script>
 </body>
 </html>

@@ -146,7 +146,7 @@
       // Scene 2: screenshots fill in, then the transcript lines arrive.
       var shotQ = scene > 1 ? 1 : (scene === 1 ? clamp(q * 1.8) : 0);
       shots.forEach(function (s, i) { toggle(s, "is-on", shotQ * shots.length > i); });
-      shotCount.textContent = String(Math.round(shots.length * shotQ));
+      shotCount.textContent = String(Math.ceil(shots.length * shotQ));
       shotBar.style.width = Math.round(shotQ * 100) + "%";
       // The spinner stops once every screenshot is in.
       spinner.toggleAttribute("hidden", shotQ >= 1);
