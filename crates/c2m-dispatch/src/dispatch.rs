@@ -13,6 +13,7 @@ use c2m_process::runtime::lock_recover;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -786,7 +787,10 @@ impl Ledger {
         })?;
         if !known_present && has_initial {
             let mut matched = false;
-            for payload in former {
+            let mut payloads: Vec<Cow<'_, Value>> = vec![Cow::Borrowed(identity)];
+            payloads.extend(former.iter().map(Cow::Borrowed));
+            payloads.extend(former_lazy().into_iter().map(Cow::Owned));
+            for payload in &payloads[1..] {
                 let id = id_of(&service_version, payload)?;
                 if self.with_stems(|index| index.initial.contains(&id))? {
                     stable_id = id;
@@ -794,30 +798,23 @@ impl Ledger {
                     break;
                 }
             }
-            if !matched {
-                for payload in former_lazy() {
-                    let id = id_of(&service_version, &payload)?;
-                    if self.with_stems(|index| index.initial.contains(&id))? {
-                        stable_id = id;
-                        matched = true;
-                        break;
-                    }
-                }
-            }
             // A task runs with the settings current when it starts, so a resumed task
             // may name another version of its service than the one its finished requests
-            // went to. The same request to the same endpoint was already paid for and
-            // answered: its saved result is used instead of sending it again.
+            // went to. The same request to the same endpoint, in today's wording or an
+            // earlier one, was already paid for and answered: its saved result is used
+            // instead of sending it again.
             if !matched {
-                for version in self.earlier_versions(&service_version)? {
-                    let id = id_of(&version, identity)?;
-                    if self.with_stems(|index| index.initial.contains(&id))?
-                        && self
-                            .load(&id)?
-                            .is_some_and(|receipt| receipt.state == State::Completed)
-                    {
-                        stable_id = id;
-                        break;
+                'versions: for version in self.earlier_versions(&service_version)? {
+                    for payload in &payloads {
+                        let id = id_of(&version, payload)?;
+                        if self.with_stems(|index| index.initial.contains(&id))?
+                            && self
+                                .load(&id)?
+                                .is_some_and(|receipt| receipt.state == State::Completed)
+                        {
+                            stable_id = id;
+                            break 'versions;
+                        }
                     }
                 }
             }
@@ -1976,6 +1973,30 @@ mod tests {
             .unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.value, answered.value);
+        // Nor when today's wording of the request differs from the one it was sent in.
+        let reworded = serde_json::json!({"model":"m","text":"lesson","note":"new"});
+        let spec = RequestSpec {
+            service: "llm",
+            backup: 0,
+            replay_only: false,
+            purpose: "proofreading",
+            description: "test",
+            endpoint: "https://example.test",
+            identity: &reworded,
+            former: &[],
+            resend: Resend::AskUser,
+            secrets: &[],
+        };
+        let former = || vec![payload.clone()];
+        let replay = resumed
+            .send_described_with_former(
+                &spec,
+                former,
+                || panic!("a request finished in its former wording must not be paid for again"),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(replay.replayed);
         // Another model is another request.
         let changed = resumed
             .send(
