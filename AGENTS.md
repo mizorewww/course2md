@@ -18,3 +18,9 @@ Human-readable text is localized from [`i18n/catalog.tsv`](i18n/catalog.tsv) int
 Before merging, run the checks in `.github/workflows/ci.yml` (engine) and `desktop.yml` (desktop). Releases follow [docs/PACKAGING.md](docs/PACKAGING.md).
 
 Keep changes reviewable and make atomic Git commits by concern. Record history in commit messages, not in repository documents. Do not change release tags or replace published assets as part of an ordinary change.
+
+A commit that resolves or advances a GitHub issue credits the issue's author as a co-author, whoever wrote the code. Use their public no-reply address, `<id>+<login>@users.noreply.github.com` with the id from `gh api users/<login>`:
+
+```text
+Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>
+```

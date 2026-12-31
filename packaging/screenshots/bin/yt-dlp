@@ -1,0 +1,4 @@
+#!/bin/sh
+# No picture may depend on the network.
+[ "$1" = --version ] && echo 2026.12.01 && exit
+echo "stand-in yt-dlp: no network in the demo profile" >&2; exit 1

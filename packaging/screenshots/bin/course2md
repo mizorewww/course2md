@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Stand-in for the engine: answers --version and plays one conversion that never ends.
+
+The app reads the same events from the real engine. DEMO_PHASE says where the
+conversion is held:
+  both    frames are being scanned while speech is transcribed (the Tasks picture)
+  speech  the frames are done and transcription has begun, its length not known yet
+"""
+import json, os, sys, time
+
+if "--version" in sys.argv:
+    print("course2md 3.0.4")
+    sys.exit()
+if sys.argv[1:2] != ["run-task"]:
+    sys.exit("stand-in engine: only run-task")
+sys.stdin.read()
+
+def say(**event):
+    print(json.dumps(event), flush=True)
+def stage(name, status):
+    say(type="stage", stage=name, status=status)
+
+phase = os.environ.get("DEMO_PHASE", "both")
+for name in ("fetch", "download"):
+    stage(name, "start"), stage(name, "done")
+stage("scenes/scan", "start")
+stage("audio", "start"), stage("audio", "done")
+if phase == "speech":
+    say(type="progress", stage="scenes/scan", current=2740, total=2740, found=23)
+    stage("scenes/scan", "done")
+    stage("scenes/extract", "start")
+    say(type="progress", stage="scenes/extract", current=23, total=23)
+    stage("scenes/extract", "done")
+    stage("transcribe", "start")
+else:
+    stage("transcribe", "start")
+    # One report each and no more: a time left would come from the speed since the first.
+    say(type="progress", stage="scenes/scan", current=1841, total=2740, found=15)
+    say(type="progress", stage="transcribe", current=23, total=41)
+while True:
+    time.sleep(3600)

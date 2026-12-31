@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>course2md · Turn lecture videos into illustrated notes</title>
-<script src="assets/lang.js?v=2.0.6"></script>
+<script src="assets/lang.js"></script>
 <meta name="description" content="course2md is a free, open-source desktop app for macOS, Windows and Linux that turns YouTube, Bilibili and local lecture videos into illustrated notes: a screenshot each time the slide changes, with what was said underneath.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#EEF1F8" media="(prefers-color-scheme: light)">
@@ -31,9 +31,9 @@
 <meta name="twitter:title" content="course2md · Turn lecture videos into illustrated notes">
 <meta name="twitter:description" content="A free desktop app that turns YouTube, Bilibili and local lecture videos into illustrated notes you can read, search and keep.">
 <meta name="twitter:image" content="https://vibewatching.xyz/images/og.png">
-<link rel="stylesheet" href="assets/site.css?v=2.0.6">
-<script src="assets/site.js?v=2.0.6"></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "course2md", "description": "Turns lecture videos into illustrated Markdown notes.", "url": "https://vibewatching.xyz/", "applicationCategory": "EducationalApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "2.0.1", "downloadUrl": "https://github.com/mizorewww/course2md/releases/latest", "license": "https://opensource.org/licenses/MIT", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://vibewatching.xyz/images/og.png", "inLanguage": "en"}</script>
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js"></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "course2md", "description": "Turns lecture videos into illustrated Markdown notes.", "url": "https://vibewatching.xyz/", "applicationCategory": "EducationalApplication", "operatingSystem": "macOS, Windows, Linux", "softwareVersion": "{{version}}", "downloadUrl": "https://github.com/mizorewww/course2md/releases/latest", "license": "https://opensource.org/licenses/MIT", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://vibewatching.xyz/images/og.png", "inLanguage": "en"}</script>
 </head>
 <body>
 <div class="page">
@@ -47,7 +47,7 @@
 <a href="#story" class="nav-link nav-more">How it works</a>
 <a href="#download" class="nav-link">Download</a>
 <a href="#faq" class="nav-link nav-more">FAQ</a>
-<a href="https://github.com/mizorewww/course2md/wiki" class="nav-link nav-more">Docs</a>
+<a href="https://github.com/mizorewww/course2md#readme" class="nav-link nav-more">Docs</a>
 <a href="zh/?lang=zh" hreflang="zh-CN" lang="zh-CN" class="nav-link nav-lang"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.500 14.500 0 0 0 0 20 14.500 14.500 0 0 0 0-20"></path><path d="M2 12h20"></path></svg>中文</a>
 <a href="https://github.com/mizorewww/course2md" class="nav-link nav-gh" aria-label="GitHub"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6"></path><path d="m8 6-6 6 6 6"></path></svg><span class="label">GitHub</span></a>
 </nav>
@@ -59,7 +59,7 @@
 <div class="hero-copy">
 <div class="badges">
 <span class="badge"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>Free and open source · MIT</span>
-<a class="badge" href="https://github.com/mizorewww/course2md/releases/tag/v2.0.1"><strong>2.0.1</strong>What's new</a>
+<a class="badge" href="https://github.com/mizorewww/course2md/releases/tag/v{{version}}"><strong>{{version}}</strong>What's new</a>
 </div>
 <h1>Turn lecture videos into illustrated notes</h1>
 <p class="subhead">Every lecture you've watched, ready to flip through again</p>
@@ -105,7 +105,7 @@
 
 <div class="story-steps">
 <h2 id="story-title">Sample lecture · Linear Algebra: Eigenvalues and Eigenvectors</h2>
-<button type="button" class="step story-step-on" aria-current="step"><span class="step-n">1</span><span class="step-text"><span class="step-title">Paste a link</span><span class="step-body">Paste a YouTube or Bilibili link, or drag in a local video. Check the title, length and options before you start.</span></span></button>
+<button type="button" class="step story-step-on" aria-current="step"><span class="step-n">1</span><span class="step-text"><span class="step-title">Paste a link</span><span class="step-body">Paste a YouTube or Bilibili link, or drag in a local video. Check the title, the length and where the text comes from before you start.</span></span></button>
 <button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">2</span><span class="step-text"><span class="step-title">Screenshots and transcript</span><span class="step-body">A screenshot each time the slide changes, with what was said underneath. Existing subtitles are used first; otherwise speech is recognized on your computer.</span></span></button>
 <button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">3</span><span class="step-text"><span class="step-title">Read it like a slide deck</span><span class="step-body">Find across the whole note, plus an outline when AI summaries are on. Each slide's section can open the video at that moment.</span></span></button>
 <button type="button" class="step story-step-idle" aria-current="false"><span class="step-n">4</span><span class="step-text"><span class="step-title">Take your notes with you</span><span class="step-body">Notes are saved as Markdown with their screenshots. Export a .zip, a single web page or JSON, or copy the text.</span></span></button>
@@ -117,7 +117,7 @@
 <div aria-hidden="true" class="traffic"><span class="dot"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
 
 <div aria-hidden="false" class="scene sc-app sc-home is-on">
-<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/home-dark-480.avif 480w, images/app/en/home-dark-960.avif 960w, images/app/en/home-dark-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/home-dark-960.jpg"><source type="image/avif" srcset="images/app/en/home-light-480.avif 480w, images/app/en/home-light-960.avif 960w, images/app/en/home-light-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><img src="images/app/en/home-light-960.jpg" width="1600" height="1095" alt="course2md Home with a previewed video" loading="lazy" decoding="async"></picture>
+<picture><source media="(max-width: 520px) and (prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/home-narrow-dark-720.avif 720w, images/app/en/home-narrow-dark-1080.avif 1080w" sizes="100vw"><source media="(max-width: 520px)" type="image/avif" srcset="images/app/en/home-narrow-light-720.avif 720w, images/app/en/home-narrow-light-1080.avif 1080w" sizes="100vw"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/home-dark-480.avif 480w, images/app/en/home-dark-960.avif 960w, images/app/en/home-dark-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/home-dark-960.jpg"><source type="image/avif" srcset="images/app/en/home-light-480.avif 480w, images/app/en/home-light-960.avif 960w, images/app/en/home-light-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><img src="images/app/en/home-light-960.jpg" width="1600" height="1095" alt="course2md Home with a previewed video" loading="lazy" decoding="async"></picture>
 </div>
 
 <div aria-hidden="true" class="scene sc-shots">
@@ -147,7 +147,7 @@
 </div>
 
 <div aria-hidden="true" class="scene sc-app sc-reader">
-<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/reader-dark-480.avif 480w, images/app/en/reader-dark-960.avif 960w, images/app/en/reader-dark-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/reader-dark-960.jpg"><source type="image/avif" srcset="images/app/en/reader-light-480.avif 480w, images/app/en/reader-light-960.avif 960w, images/app/en/reader-light-1600.avif 1600w" sizes="(max-width: 900px) 180vw, 800px"><img src="images/app/en/reader-light-960.jpg" width="1600" height="1095" alt="The reader showing the sample lecture with a summary, an outline and typeset formulas" loading="lazy" decoding="async"></picture>
+<picture><source media="(max-width: 520px) and (prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/reader-narrow-dark-720.avif 720w, images/app/en/reader-narrow-dark-1080.avif 1080w" sizes="100vw"><source media="(max-width: 520px)" type="image/avif" srcset="images/app/en/reader-narrow-light-720.avif 720w, images/app/en/reader-narrow-light-1080.avif 1080w" sizes="100vw"><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/reader-dark-480.avif 480w, images/app/en/reader-dark-960.avif 960w, images/app/en/reader-dark-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/reader-dark-960.jpg"><source type="image/avif" srcset="images/app/en/reader-light-480.avif 480w, images/app/en/reader-light-960.avif 960w, images/app/en/reader-light-1600.avif 1600w" sizes="(max-width: 1100px) 100vw, 780px"><img src="images/app/en/reader-light-960.jpg" width="1600" height="1095" alt="The reader showing the sample lecture with a summary, an outline and typeset formulas" loading="lazy" decoding="async"></picture>
 </div>
 
 <div aria-hidden="true" class="scene sc-export">
@@ -176,7 +176,7 @@
 <article class="reveal feature">
 <span aria-hidden="true" class="f-icon f-blue"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2" ry="2"></rect><path d="M7 15h4M15 15h2M7 11h2M13 11h4"></path></svg></span>
 <h3>Subtitles first</h3>
-<p>When a video already has subtitles, they're used directly; no speech recognition needed.</p>
+<p>When a video already has subtitles, they're used directly. When it has none, speech is recognized on your computer and its language is detected for you.</p>
 </article>
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-orange"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg></span>
@@ -196,12 +196,12 @@
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-gray"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg></span>
 <h3>Your AI, or none</h3>
-<p>Use any OpenAI-compatible service, a local Ollama server or your ChatGPT subscription. Off until you turn it on.</p>
+<p>Use any OpenAI-compatible service, a local Ollama server or your ChatGPT subscription. Backup services take over when one is rate limited or out of credit. Off until you turn it on.</p>
 </article>
 <article class="reveal-3 feature">
 <span aria-hidden="true" class="f-icon f-pink"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6h11"></path><path d="M10 12h11"></path><path d="M10 18h11"></path><path d="m3 6 1 1 2-2"></path><path d="m3 12 1 1 2-2"></path><path d="m3 18 1 1 2-2"></path></svg></span>
 <h3>Queue up a whole course</h3>
-<p>Pick several parts of a multi-part Bilibili video or a playlist at once. Tasks run in the background; pause, resume or reorder them.</p>
+<p>Pick several parts of a multi-part Bilibili video or a playlist at once. Tasks run in the background; pause, resume or reorder them. On macOS and Windows they keep running after you close the window.</p>
 </article>
 <article class="reveal feature">
 <span aria-hidden="true" class="f-icon f-yellow"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path><path d="M16 13H8"></path><path d="M16 17H8"></path></svg></span>
@@ -211,10 +211,20 @@
 <article class="reveal-2 feature">
 <span aria-hidden="true" class="f-icon f-green"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1" fill="currentColor"></circle><circle cx="17.5" cy="10.5" r="1" fill="currentColor"></circle><circle cx="8.5" cy="7.5" r="1" fill="currentColor"></circle><circle cx="6.5" cy="12.5" r="1" fill="currentColor"></circle><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.640 1.640 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"></path></svg></span>
 <h3>Made to fit</h3>
-<p>Ten light and dark themes, adjustable text size, and English, 简体中文, 繁體中文 or 日本語.</p>
+<p>Ten light and dark themes, a UI scale from 75% to 200%, and English, <span class="ph">简体中文</span>, <span class="ph">繁體中文</span> or <span class="ph">日本語</span>.</p>
 </article>
 </div>
 <h3 class="shots-title">More of the app</h3>
+<div class="app-shots app-shots-wide">
+<figure class="reveal app-shot">
+<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/screenshots-dark-480.avif 480w, images/app/en/screenshots-dark-960.avif 960w, images/app/en/screenshots-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/screenshots-dark-960.jpg"><source type="image/avif" srcset="images/app/en/screenshots-light-480.avif 480w, images/app/en/screenshots-light-960.avif 960w, images/app/en/screenshots-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><img src="images/app/en/screenshots-light-960.jpg" width="1600" height="1095" alt="Screenshots view with a grid of lecture slides" loading="lazy" decoding="async"></picture>
+<figcaption><strong>Every slide at a glance</strong>The Screenshots view shows the whole lecture as a grid.</figcaption>
+</figure>
+<figure class="reveal-2 app-shot">
+<picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/viewer-dark-480.avif 480w, images/app/en/viewer-dark-960.avif 960w, images/app/en/viewer-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/viewer-dark-960.jpg"><source type="image/avif" srcset="images/app/en/viewer-light-480.avif 480w, images/app/en/viewer-light-960.avif 960w, images/app/en/viewer-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 580px"><img src="images/app/en/viewer-light-960.jpg" width="1600" height="1095" alt="An enlarged slide beside the transcript spoken while it was shown" loading="lazy" decoding="async"></picture>
+<figcaption><strong>One slide, up close</strong>Zoom and pan a slide, and read what was said while it was on screen.</figcaption>
+</figure>
+</div>
 <div class="app-shots">
 <figure class="reveal app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/library-dark-480.avif 480w, images/app/en/library-dark-960.avif 960w, images/app/en/library-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/library-dark-960.jpg"><source type="image/avif" srcset="images/app/en/library-light-480.avif 480w, images/app/en/library-light-960.avif 960w, images/app/en/library-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="images/app/en/library-light-960.jpg" width="1600" height="1095" alt="Library with a folder tree and note cards" loading="lazy" decoding="async"></picture>
@@ -222,11 +232,11 @@
 </figure>
 <figure class="reveal-2 app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/tasks-dark-480.avif 480w, images/app/en/tasks-dark-960.avif 960w, images/app/en/tasks-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/tasks-dark-960.jpg"><source type="image/avif" srcset="images/app/en/tasks-light-480.avif 480w, images/app/en/tasks-light-960.avif 960w, images/app/en/tasks-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="images/app/en/tasks-light-960.jpg" width="1600" height="1095" alt="Tasks page with a conversion in progress" loading="lazy" decoding="async"></picture>
-<figcaption><strong>Tasks</strong>Pause, resume and reorder; redo only the part that failed.</figcaption>
+<figcaption><strong>Tasks</strong>One task per video. Pause, resume and reorder; redo only the part that failed.</figcaption>
 </figure>
 <figure class="reveal-3 app-shot">
 <picture><source media="(prefers-color-scheme: dark)" type="image/avif" srcset="images/app/en/settings-dark-480.avif 480w, images/app/en/settings-dark-960.avif 960w, images/app/en/settings-dark-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><source media="(prefers-color-scheme: dark)" srcset="images/app/en/settings-dark-960.jpg"><source type="image/avif" srcset="images/app/en/settings-light-480.avif 480w, images/app/en/settings-light-960.avif 960w, images/app/en/settings-light-1600.avif 1600w" sizes="(max-width: 900px) 100vw, 380px"><img src="images/app/en/settings-light-960.jpg" width="1600" height="1095" alt="Appearance settings with theme previews" loading="lazy" decoding="async"></picture>
-<figcaption><strong>Themes</strong>Ten themes in light and dark, text size and reduced motion.</figcaption>
+<figcaption><strong>Themes</strong>Ten themes in light and dark, UI scale and reduced motion.</figcaption>
 </figure>
 </div>
 </section>
@@ -234,8 +244,8 @@
 <section aria-labelledby="privacy-title" class="container">
 <div class="grow">
 <div class="privacy-copy">
-<h2 id="privacy-title" class="h2">Your audio stays on your computer</h2>
-<p>Speech is recognized locally by default. Audio or text leaves your computer only if you choose a cloud speech service or an AI service.</p>
+<h2 id="privacy-title" class="h2">By default, your audio stays on your computer</h2>
+<p>Speech is recognized locally by default. Audio, text or screenshots leave your computer only if you choose a cloud speech service or an AI service.</p>
 </div>
 <div class="privacy-list">
 <div class="privacy-row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"></rect><path d="M8 21h8"></path><path d="M12 17v4"></path></svg><span>Local recognition</span><span>Default</span></div>
@@ -250,7 +260,7 @@
 <h2 id="download-title" class="h2">Download the desktop app</h2>
 <p class="lede">Everything needed to convert videos is included. The first local transcription downloads a speech model (1–2.4 GB).</p>
 </div>
-<p class="whats-new"><span class="ver">2.0</span><span><strong>course2md 2.0</strong> is a rebuilt desktop app: preview before converting, background tasks you can pause and reorder, a library with folders, a reader with typeset formulas, and four interface languages. <a href="https://github.com/mizorewww/course2md/releases/tag/v2.0.1">Release notes</a></span></p>
+<p class="whats-new"><span class="ver">3.0</span><span><strong>course2md 3.0</strong> keeps one task and one note per video and picks up interrupted work where it stopped. AI services can have backups, proofreading and summaries follow the video's own language, the whole interface scales, and Windows has an installer. <a href="https://github.com/mizorewww/course2md/releases/tag/v{{version}}">Release notes</a></span></p>
 <div class="tab-row">
 <div role="tablist" aria-label="Platform" id="platform-tabs" class="seg seg-platform">
 <button type="button" role="tab" aria-selected="true" aria-controls="panel-macos" id="tab-macos">macOS</button>
@@ -273,11 +283,11 @@
 
 <div id="panel-windows" role="tabpanel" aria-labelledby="tab-windows" class="panel" hidden>
 <div class="tile tile-top">
-<span class="tile-label"><strong>Windows · x64</strong><span>Portable package: extract everything to a permanent folder, then open course2md-desktop.exe</span></span>
-<a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip" class="dl-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>Download ZIP</a>
+<span class="tile-label"><strong>Windows · x64</strong><span>Installs for your account, no administrator rights needed; newer versions upgrade it in place</span></span>
+<a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-x64-setup.exe" class="dl-btn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>Download installer</a>
 </div>
 <div class="tile tile-bottom roomy">
-<span class="tile-hint">GPU and CPU speech recognition need the Microsoft Visual C++ runtime; if it's missing, Run checks links Microsoft's installer.</span>
+<span class="tile-hint">The installer isn't signed yet, so SmartScreen asks first: choose More info → Run anyway. Prefer not to install? <a href="https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip">Download the portable ZIP</a>, extract everything to a permanent folder and open course2md-desktop.exe.</span>
 </div>
 </div>
 
@@ -296,13 +306,13 @@
 <h3>System requirements</h3>
 <dl>
 <dt>macOS</dt><dd>Apple Silicon, macOS 15 or later</dd>
-<dt>Windows</dt><dd>x64</dd>
+<dt>Windows</dt><dd>x64; GPU and CPU speech recognition also need the <a href="https://aka.ms/vs/17/release/vc_redist.x64.exe">Microsoft Visual C++ runtime</a></dd>
 <dt>Linux</dt><dd>x86_64 with a working Vulkan driver; the tar.gz is built on Ubuntu 24.04</dd>
-<dt>Tools</dt><dd>Everything needed to convert videos is included. The AUR package uses Arch's ffmpeg, and local speech recognition there needs the optional llama-cpp package. On Windows, GPU and CPU recognition also need the Microsoft Visual C++ 2015–2022 runtime.</dd>
+<dt>Tools</dt><dd>Everything needed to convert videos is included. The AUR package uses Arch's ffmpeg, and local speech recognition there needs the optional llama-cpp package.</dd>
 <dt>Disk</dt><dd>1–2.4 GB for the speech model, downloaded once</dd>
 <dt>Intel Mac, Linux ARM64</dt><dd>No desktop app yet; use the <a href="#cli">command-line version</a>.</dd>
 </dl>
-<p class="lede">See the <a href="https://github.com/mizorewww/course2md/wiki/GUI-Installation">installation guide</a> for details.</p>
+<p class="lede">See the <a href="https://github.com/mizorewww/course2md#install">installation guide</a> for details.</p>
 </div>
 </section>
 
@@ -310,14 +320,14 @@
 <div class="reveal cli-copy">
 <span aria-hidden="true" class="f-icon f-gray"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6"></path><path d="M12 19h8"></path></svg></span>
 <h2 id="cli-title" class="h2">Prefer the terminal?</h2>
-<p class="lede">The command-line tool does the same conversion and installs alongside the desktop app. The two share your Bilibili and ChatGPT logins and the downloaded speech models; each keeps its own settings. Handy for batches and scripts, and it also runs on Intel Macs and Linux ARM64.</p>
+<p class="lede">The command-line tool does the same conversion and installs alongside the desktop app. The two share your Bilibili, YouTube and ChatGPT logins and the downloaded speech models; each keeps its own settings. Handy for batches and scripts, and it also runs on Intel Macs and Linux ARM64.</p>
 <div role="tablist" aria-label="Install method" id="cli-tabs" class="seg seg-cli">
 <button type="button" role="tab" aria-selected="true" aria-controls="cli-panel">Install script</button>
 <button type="button" role="tab" aria-selected="false" aria-controls="cli-panel">Homebrew</button>
 <button type="button" role="tab" aria-selected="false" aria-controls="cli-panel">Arch</button>
 </div>
 <span class="cmd cmd-cli mono" id="cli-panel" role="tabpanel"><span class="prompt">$</span><code id="cli-cmd">curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash</code><button type="button" class="copy" aria-label="Copy command">Copy</button></span>
-<a href="https://github.com/mizorewww/course2md/wiki/CLI-Guide" class="guide-link">CLI guide<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
+<a href="https://github.com/mizorewww/course2md#command-line-tool" class="guide-link">CLI guide<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
 </div>
 
 <div class="reveal-2 term" id="term" role="group" aria-label="Command-line demo with the sample lecture">
@@ -332,12 +342,11 @@
 <div class="t-line">Looking for subtitles…</div>
 <div class="t-line">Downloading video…</div>
 <div class="t-line">Scanning video frames…</div>
-<div class="t-line">Saving screenshots…</div>
 <div class="t-line">Extracting audio…</div>
 <div class="t-line">Transcribing speech…</div>
+<div class="t-line">Saving screenshots…</div>
 <div class="t-line">Writing notes…</div>
-<div class="t-line t-done">Notes ready: out/youtube/3f9a…/versions/…/</div>
-<div class="t-line t-tip">Tip: run course2md llm setup to enable AI proofreading and summaries</div>
+<div class="t-line t-done">Notes ready: /Users/you/courses/out/youtube/…</div>
 <div id="term-done"><span class="t-dir">~/courses</span> <span class="t-prompt">❯</span> <span class="caret"></span></div>
 </div>
 </div>
@@ -347,11 +356,12 @@
 <h2 id="faq-title" class="reveal h2">Questions</h2>
 <div class="faq">
 <details><summary>Is course2md free?</summary><p>Yes. It's open source under the MIT license, with no account, subscription or ads.</p></details>
-<details><summary>Do I need an account?</summary><p>No. You only sign in to services you choose to use: a Bilibili account for some videos, or an AI service if you turn AI on.</p></details>
+<details><summary>Do I need an account?</summary><p>No. You only sign in to services you choose to use: a Bilibili or YouTube account for some videos, or an AI service if you turn AI on.</p></details>
 <details><summary>Does the AI cost money?</summary><p>AI is optional and off by default. With an OpenAI-compatible service you pay that provider for what you use; a local Ollama server costs nothing; a ChatGPT subscription works through the Codex login. course2md itself charges nothing.</p></details>
-<details><summary>Where are my notes and data?</summary><p>In a library folder on your computer: each note is a course.md file with its screenshots, and you can export a web page, a .zip or JSON at any time. Add more library folders in Settings → Storage. Service keys are kept in the system keychain. Nothing is uploaded unless you choose a cloud speech or AI service.</p></details>
-<details><summary>How large are the speech models?</summary><p>About 1–2.3 GB on Apple Silicon and 2.4 GB on other systems, downloaded once. In mainland China they come from domestic mirrors, and downloads resume after interruptions.</p></details>
-<details><summary>A Bilibili video fails or comes back in low quality</summary><p>Log in under Settings → Services & accounts → Bilibili account by scanning the QR code.</p></details>
+<details><summary>Where are my notes and data?</summary><p>In a library folder on your computer: each note is a course.md file with its screenshots, and you can export a web page, a .zip or JSON at any time. Add more library folders in Settings → Storage. Service keys are kept in the system keychain or, on a system without one, in a file in your settings folder. Nothing is uploaded unless you choose a cloud speech or AI service.</p></details>
+<details><summary>How large are the speech models?</summary><p>About 1–2.3 GB on Apple Silicon and 2.4 GB on other systems, downloaded once. On a system set up for mainland China they come from domestic mirrors. Downloads resume after interruptions.</p></details>
+<details><summary>A Bilibili video fails or comes back in low quality</summary><p>Log in under Settings → Services & accounts → Bilibili account by scanning the QR code, or with your password or an SMS code.</p></details>
+<details><summary>YouTube asks me to sign in</summary><p>Under Settings → Services & accounts → YouTube account, choose the browser where you are signed in to YouTube. Its cookies are read when a YouTube video is opened; course2md does not keep them.</p></details>
 </div>
 </section>
 </main>
@@ -360,16 +370,16 @@
 <div class="footer-inner">
 <span class="footer-brand"><img src="assets/icon-128.png" width="24" height="24" alt="" class="app-icon-sm">course2md</span>
 <span class="footer-gap"></span>
-<a href="https://github.com/mizorewww/course2md/wiki">Docs</a>
-<a href="https://github.com/mizorewww/course2md/wiki/Troubleshooting">Troubleshooting</a>
+<a href="https://github.com/mizorewww/course2md#readme">Docs</a>
+<a href="https://github.com/mizorewww/course2md#questions">Troubleshooting</a>
 <a href="https://github.com/mizorewww/course2md/issues">Report a problem</a>
-<a href="https://github.com/mizorewww/course2md/blob/main/CHANGELOG.md">Changelog</a>
+<a href="https://github.com/mizorewww/course2md/releases">Release notes</a>
 <a href="https://github.com/mizorewww/course2md/blob/main/LICENSE">MIT license</a>
 <a href="https://github.com/mizorewww/course2md">GitHub</a>
-<p class="footer-privacy">About privacy: this website uses Cloudflare Web Analytics, which sets no cookies. To pick a model download mirror, the app looks up which country your IP address is in; no audio or text is sent.</p>
+<p class="footer-privacy">About privacy: this website uses Cloudflare Web Analytics, which sets no cookies. The app has no analytics. It chooses a model download mirror from your system's region and time zone.</p>
 </div>
 </footer>
 </div>
-<script type="application/json" id="c2m-data">{"ctas": {"macos": {"label": "Download for macOS", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-gui-macos-arm64.dmg", "note": "Apple Silicon · macOS 15 or later · also available via Homebrew"}, "intelmac": {"label": "Get the command-line version", "href": "#cli", "note": "The desktop app needs Apple Silicon; Intel Macs can use the command-line version."}, "windows": {"label": "Download for Windows", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-AMD64.zip", "note": "Windows x64 · portable, just extract and run"}, "linux": {"label": "Get it for Linux", "href": "#download", "note": "x86_64 · install with yay on Arch, or download the tar.gz"}, "other": {"label": "See download options", "href": "#download", "note": "course2md is a desktop app for macOS, Windows and Linux"}}, "detected": {"macos": "You’re on macOS", "windows": "You’re on Windows", "linux": "You’re on Linux"}, "cliCmds": ["curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash", "brew install mizorewww/tap/course2md", "yay -S course2md-bin"], "cliArg": "https://www.youtube.com/watch?v=…", "copy": "Copy", "copied": "Copied"}</script>
+<script type="application/json" id="c2m-data">{"ctas": {"macos": {"label": "Download for macOS", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-gui-macos-arm64.dmg", "note": "Apple Silicon · macOS 15 or later · also available via Homebrew"}, "intelmac": {"label": "Get the command-line version", "href": "#cli", "note": "The desktop app needs Apple Silicon; Intel Macs can use the command-line version."}, "windows": {"label": "Download for Windows", "href": "https://github.com/mizorewww/course2md/releases/latest/download/course2md-desktop-windows-x64-setup.exe", "note": "Windows x64 · installs for your account, no administrator rights"}, "linux": {"label": "Get it for Linux", "href": "#download", "note": "x86_64 · install with yay on Arch, or download the tar.gz"}, "other": {"label": "See download options", "href": "#download", "note": "course2md is a desktop app for macOS, Windows and Linux"}}, "detected": {"macos": "You’re on macOS", "windows": "You’re on Windows", "linux": "You’re on Linux"}, "cliCmds": ["curl -fsSL https://raw.githubusercontent.com/mizorewww/course2md/main/install.sh | bash", "brew install mizorewww/tap/course2md", "yay -S course2md-bin"], "cliArg": "https://www.youtube.com/watch?v=…", "copy": "Copy", "copied": "Copied"}</script>
 </body>
 </html>
