@@ -17,12 +17,12 @@ use gpui_kit_material::{
     motion,
     prelude::{
         ButtonIconPosition, ButtonSize, ButtonTone, ButtonVariant, CONTROL_HEIGHT, CardVariant,
-        ConnectedButtonGroup, FilterChip, IconButton, IconButtonVariant, LinearProgress,
-        ListDensity, ListItem, ListLeading, MaterialCard, MaterialMenu, MaterialMenuItem,
-        MaterialSideSheet, MaterialTooltip, NoticeKind, RADIUS_LARGE, RADIUS_SMALL, SearchField,
-        SearchFieldStyle, StatusKind, TEXT_AUX, TEXT_BODY, TILE_GAP, TILE_RADIUS, TileScale, Tint,
-        TypeRole, accessible_text, color, disclosure_chevron, list_corners, material_button,
-        media_label, notice_banner, rem, spinner, status_chip, tile, tile_chevron, tinted_icon,
+        ConnectedButtonGroup, FilterChip, IconButton, IconButtonVariant, ListDensity, ListItem,
+        ListLeading, MaterialCard, MaterialMenu, MaterialMenuItem, MaterialSideSheet,
+        MaterialTooltip, NoticeKind, RADIUS_LARGE, RADIUS_SMALL, SearchField, SearchFieldStyle,
+        StatusKind, TEXT_AUX, TEXT_BODY, TILE_GAP, TILE_RADIUS, TileScale, Tint, TypeRole,
+        accessible_text, color, disclosure_chevron, list_corners, material_button, media_label,
+        notice_banner, rem, spinner, status_chip, tile, tile_chevron, tinted_icon,
     },
     tokens::shape::OuterCorners,
 };
@@ -2197,13 +2197,11 @@ impl Desktop {
         ];
         if let Some(fraction) = fraction.filter(|_| active) {
             lines.push(
-                LinearProgress::new(
+                ui::progress_bar(
                     SharedString::from(format!("{key}-progress")),
                     status.clone(),
+                    Some(fraction),
                 )
-                .value(Some(fraction))
-                // As on the task's own card.
-                .stop_indicator(false)
                 .into_any_element(),
             );
         }

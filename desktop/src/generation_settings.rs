@@ -352,7 +352,7 @@ impl Desktop {
                 this.settings_ui.model_details_open = !this.settings_ui.model_details_open;
                 cx.notify();
             }),
-            div().child(self.model_management_panel(window, cx)),
+            div().child(self.model_management_panel(cx)),
         ));
         fields
     }

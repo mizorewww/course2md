@@ -787,12 +787,10 @@ impl Desktop {
                 .gap(rem(16.))
                 .children(ui::async_status("storage-operation", &status, None, cx))
                 .when_some(fraction, |view, fraction| {
-                    view.child(progress_with_label(
+                    view.child(ui::progress_bar(
                         "storage-progress",
                         storage.title(),
-                        fraction,
-                        window,
-                        cx,
+                        Some(fraction),
                     ))
                 }),
         );

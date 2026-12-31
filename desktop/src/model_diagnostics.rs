@@ -479,7 +479,6 @@ impl Desktop {
         provider: AsrProvider,
         model: Option<&str>,
         root: &Path,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let request = Request::new(provider, model, root);
@@ -487,7 +486,7 @@ impl Desktop {
             Some(issue) => {
                 self.engine_obstacle(&format!("import-engine-{}", request.key()), issue, true, cx)
             }
-            None => self.model_surface(&request, false, window, cx),
+            None => self.model_surface(&request, false, cx),
         }
     }
 
@@ -515,7 +514,6 @@ impl Desktop {
         &self,
         request: &Request,
         full: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let key = request.key();
@@ -699,9 +697,7 @@ impl Desktop {
                     .into_iter()
                     .filter_map(|(name, line)| ui::async_status(id(name), &line, None, cx)),
             )
-            .when(preparing, |view| {
-                view.child(self.model_transfers(window, cx))
-            })
+            .when(preparing, |view| view.child(self.model_transfers(cx)))
             .child(actions)
             .when(full, |view| {
                 view.child(motion::disclosure(
@@ -714,7 +710,7 @@ impl Desktop {
 
     /// The running job's transfers. The region keeps its height before the first
     /// sample, so incoming progress does not move the actions.
-    fn model_transfers(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn model_transfers(&self, cx: &mut Context<Self>) -> Div {
         let transfers: Vec<_> = self
             .work
             .read(cx)
@@ -747,7 +743,7 @@ impl Desktop {
                     .min_w_0()
                     .gap(rem(8.))
                     .child(
-                        accessible_text(("model-download-progress-title", index), phase)
+                        accessible_text(("model-download-progress-title", index), phase.clone())
                             .text_size(TEXT_BODY)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color(ColorRole::ON_SURFACE)),
@@ -758,11 +754,10 @@ impl Desktop {
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT)),
                     )
                     .when_some(fraction, |row, fraction| {
-                        row.child(progress(
+                        row.child(ui::progress_bar(
                             ("model-download-progress-bar", index),
-                            fraction,
-                            window,
-                            cx,
+                            phase,
+                            Some(fraction),
                         ))
                     })
             },
@@ -849,11 +844,7 @@ impl Desktop {
 
     /// 模型管理 under the default recognition model: its readiness, another
     /// model being prepared and the last preparation's result.
-    pub(super) fn model_management_panel(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn model_management_panel(&self, cx: &mut Context<Self>) -> Div {
         let request = self.default_model_request();
         let other = self
             .active_preparation(cx)
@@ -876,7 +867,7 @@ impl Desktop {
             .w_full()
             .min_w_0()
             .gap(rem(24.))
-            .child(self.model_surface(&request, true, window, cx))
+            .child(self.model_surface(&request, true, cx))
             .when_some(other, |view, active| {
                 view.child(
                     v_flex()
@@ -887,7 +878,7 @@ impl Desktop {
                             "other-active-model",
                             course2md::tr!("正在准备的模型"),
                         ))
-                        .child(self.model_surface(&active, true, window, cx)),
+                        .child(self.model_surface(&active, true, cx)),
                 )
             })
             .children(

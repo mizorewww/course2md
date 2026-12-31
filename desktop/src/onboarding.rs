@@ -821,7 +821,7 @@ impl Desktop {
                     .child(tile(0, account))
                     .child(tile(1, youtube))
             }
-            Step::Model => self.setup_model_content(window, cx),
+            Step::Model => self.setup_model_content(cx),
         };
         let position = course2md::tr!("第 {} 步，共 {} 步", number, STEPS);
         let heading = v_flex()
@@ -1398,7 +1398,7 @@ impl Desktop {
             && !self.onboarding.finish_failed
     }
 
-    fn setup_model_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn setup_model_content(&mut self, cx: &mut Context<Self>) -> Div {
         let request = self.setup_model_request();
         if request.provider == AsrProvider::Api {
             return match self.setup_speech_service() {
@@ -1429,7 +1429,7 @@ impl Desktop {
                     ),
             };
         }
-        setup_tile().child(self.model_surface(&request, true, window, cx))
+        setup_tile().child(self.model_surface(&request, true, cx))
     }
 
     fn setup_service_action(&self, purpose: ServicePurpose, cx: &App) -> ServiceAction {

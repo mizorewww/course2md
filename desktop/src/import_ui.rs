@@ -913,9 +913,10 @@ impl Desktop {
                                 .child(bar(0.45)),
                         ),
                 )
-                .child(LinearProgress::new(
+                .child(ui::progress_bar(
                     "source-reading-progress",
                     course2md::tr!("正在读取视频信息…"),
+                    None,
                 )),
         )
     }
@@ -1666,7 +1667,7 @@ impl Desktop {
             .when_some(
                 self.import_model_request().filter(|_| speech),
                 |view, (provider, model, root)| {
-                    view.child(self.model_status_line(provider, Some(&model), &root, window, cx))
+                    view.child(self.model_status_line(provider, Some(&model), &root, cx))
                 },
             )
             .when(
