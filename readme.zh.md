@@ -134,14 +134,14 @@ Intel Mac 和 Linux ARM64 暂无桌面应用，可以使用[命令行工具](#�
 ## 开始使用
 
 1. 打开 **course2md**，按引导选择语音识别方式，可选连接 AI 服务和 Bilibili，再下载识别模型（1–2.4 GB，只需一次）。
-2. 如有缺失，「设置 → 应用 → 运行检查」会提示需要安装的工具。
+2. 如有缺失，「设置 → 关于应用 → 运行检查」会提示需要安装的工具。
 3. 在「主页」粘贴链接或拖入视频，确认预览后点击「开始转换」，完成的笔记出现在「笔记库」。
 
 笔记保存在默认笔记库，可在「设置 → 存储」添加其他文件夹。界面语言默认跟随系统，可在「设置 → 外观 → 界面语言」修改。更多见[首次使用指南](https://github.com/mizorewww/course2md/wiki/%E5%AE%89%E8%A3%85%E6%A1%8C%E9%9D%A2%E5%BA%94%E7%94%A8#首次启动)。
 
 ## 常见问题
 
-**转换时提示缺少 `ffmpeg`。**下载的应用把自带的 `ffmpeg` 放在 `course2md-desktop` 旁边，请完整解压或重新安装整个安装包。命令行工具和 Arch 软件包使用系统的 `ffmpeg`，需要先安装（macOS 用 `brew install ffmpeg`，Windows 用 `winget install --id Gyan.FFmpeg -e`，Linux 用系统包管理器）。「设置 → 应用 → 运行检查」（CLI 用 `course2md doctor`）会显示每个工具的来源。
+**转换时提示缺少 `ffmpeg`。**下载的应用把自带的 `ffmpeg` 放在 `course2md-desktop` 旁边，请完整解压或重新安装整个安装包。命令行工具和 Arch 软件包使用系统的 `ffmpeg`，需要先安装（macOS 用 `brew install ffmpeg`，Windows 用 `winget install --id Gyan.FFmpeg -e`，Linux 用系统包管理器）。「设置 → 关于应用 → 运行检查」（CLI 用 `course2md doctor`）会显示每个工具的来源。
 
 **Bilibili 视频失败或清晰度低。**在「设置 → 服务与账号 → Bilibili 账号」扫码登录，也可以用密码或短信验证码登录。
 
@@ -184,7 +184,7 @@ course2md https://www.youtube.com/watch?v=…    # 或 YouTube / Bilibili 链接
 course2md ./lecture.mp4 -o ./notes             # 指定笔记保存位置
 ```
 
-第一次运行会询问几项设置。每个视频一份笔记，即输出目录下的 `平台/ID/` 文件夹；再次转换同一视频会直接替换这份笔记（你手动改过的 `course.md` 会以 `course.edited.md` 保留在旁边），新的转换失败时原笔记保持不变。处理中的数据放在笔记旁的 `.course2md/` 里。
+第一次转换没有字幕文件的本地视频时，会询问用什么方式识别语音。每个视频一份笔记，即输出目录下的 `<网站>/<编码>/` 文件夹（本地文件是 `local/<编码>/`）；编码根据视频生成，命令完成时会显示完整路径。再次转换同一视频会直接替换这份笔记（你手动改过的 `course.md` 会以 `course.edited.md` 保留在旁边），新的转换失败时原笔记保持不变。处理中的数据放在笔记旁的 `.course2md/` 里。
 
 识别模型不会在未经询问时下载。转换需要的模型尚未下载时，CLI 会说明模型名称、大小和保存位置，并询问 `[y/N]`；没有终端时（管道、脚本、`--json`、`--quiet`）直接停止，退出码为 1（`--json` 的错误代码为 `model_required`）。可先运行 `course2md models prepare --provider … --model …` 准备模型，或加 `--download-models`（或设置 `COURSE2MD_DOWNLOAD_MODELS=1`）允许本次下载。这样停止的转换在模型就绪后从中断处继续。
 
