@@ -81,6 +81,7 @@ enum FailureKind {
     Timeout,
     RateLimited,
     LoginRequired,
+    Player(c2m_source::fetch::PlayerFailure),
     Other,
 }
 
@@ -92,7 +93,10 @@ fn failure_kind(message: &str) -> FailureKind {
             line.contains(code) && (line.contains("http") || line.contains("status code"))
         })
     };
-    if http("404") || lower.contains("video not found") || lower.contains("视频不存在") {
+    if let Some(player) = c2m_source::fetch::PlayerFailure::from_output(message) {
+        FailureKind::Player(player)
+    } else if http("404") || lower.contains("video not found") || lower.contains("视频不存在")
+    {
         FailureKind::NotFound
     } else if lower.contains("timed out") || lower.contains("timeout") {
         FailureKind::Timeout
@@ -188,6 +192,7 @@ fn preview_command_error(program: &str, code: Option<i32>, stderr: &str) -> anyh
         FailureKind::LoginRequired => {
             c2m_i18n::tr!("视频平台要求登录后读取，请登录对应账号后重试。").to_owned()
         }
+        FailureKind::Player(player) => player.advice().to_owned(),
         FailureKind::Other if !cause.is_empty() => {
             cause.trim_start_matches("ERROR:").trim().to_owned()
         }
@@ -231,6 +236,7 @@ fn subtitle_failure_message(error: &anyhow::Error) -> String {
         FailureKind::LoginRequired => {
             c2m_i18n::tr!("平台要求登录后读取字幕，请登录对应账号后重试。")
         }
+        FailureKind::Player(player) => player.advice(),
         FailureKind::Other => return message,
     };
     let details = message.lines().skip(1).collect::<Vec<_>>().join("\n");
@@ -1301,6 +1307,18 @@ mod tests {
             preview_command_error("yt-dlp", Some(1), "ERROR: Unsupported URL: example.test")
                 .to_string();
         assert_eq!(unknown, "Unsupported URL: example.test");
+        let player = preview_command_error(
+            "yt-dlp",
+            Some(1),
+            "WARNING: [youtube] x: n challenge solving failed: Some formats may be missing.\nERROR: [youtube] x: Requested format is not available.",
+        )
+        .to_string();
+        assert!(player.starts_with("YouTube 更新了播放器"), "{player}");
+        assert!(
+            player.contains("Requested format is not available"),
+            "{player}"
+        );
+        assert!(!legacy_login_failure_from_text(&player));
     }
 
     #[test]
