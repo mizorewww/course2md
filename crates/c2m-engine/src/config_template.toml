@@ -27,7 +27,7 @@
 # api: 云端识别，需要 API 密钥 / cloud transcription, requires an API key
 # 留空自动选择后端；course2md doctor 查看可用性 / Leave unset for automatic selection; check with course2md doctor
 #provider = {provider}
-# GPU 卸载层数（0–99）；核显不稳定时可降低 / GPU offload layers; lower on unstable integrated GPUs
+# GPU 卸载层数（0–999，默认全部）；核显不稳定时可降低 / GPU offload layers (0–999, all by default); lower on unstable integrated GPUs
 #gpu_layers = {gpu_layers}
 # 将多模态 projector 放到 GPU；false 留在 CPU / Offload projector to GPU; false keeps it on CPU
 #mmproj_offload = {mmproj_offload}
@@ -73,7 +73,7 @@ enabled = {llm.enabled}
 #vision = {llm.vision}
 # 并发请求数 / Concurrent requests
 #concurrency = {llm.concurrency}
-# 在笔记中加入 AI 摘要，需要 enabled = true / Add AI summaries; requires enabled = true
+# 在笔记中加入 AI 摘要，不需要打开校对 / Add AI summaries; works without proofreading
 #summarize = {llm.summarize}
 # 双语笔记的目标语言（zh-Hans、zh-Hant、en、ja、ko、fr、de、es）；已是该语言时不翻译
 # Bilingual notes: target language; skipped when the text is already in it
