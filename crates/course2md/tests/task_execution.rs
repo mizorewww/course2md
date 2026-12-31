@@ -1926,6 +1926,16 @@ fn spawn_cli(
     ai: &MockAi,
     configure: impl FnOnce(&mut Command),
 ) -> Child {
+    spawn_cli_with(root, source, ai, &CLI_OPTIONS, configure)
+}
+
+fn spawn_cli_with(
+    root: &Path,
+    source: &str,
+    ai: &MockAi,
+    options: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_course2md"));
     command
         .current_dir(root)
@@ -1936,7 +1946,7 @@ fn spawn_cli(
         .env_remove("RUST_LOG")
         .env_remove("COURSE2MD_ASR_API_KEY")
         .arg(source)
-        .args(CLI_OPTIONS)
+        .args(options)
         .args(["--model-dir"])
         .arg(root.join("models"))
         .args([
@@ -2124,6 +2134,16 @@ fn the_command_line_runs_a_task_and_resumes_it_without_paying_twice() {
     let observed = events(&third);
     assert!(third.status.success(), "{observed:#?}");
     assert_eq!(observed.last().unwrap()["type"], "done");
+    assert_eq!(ai.calls.load(Ordering::SeqCst), 3);
+
+    // At a terminal it still says where that note is.
+    let fourth = spawn_cli_with(root.path(), &source, &ai, &CLI_OPTIONS[1..], |_| {})
+        .wait_with_output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&fourth.stderr);
+    let note = observed.last().unwrap()["out_dir"].as_str().unwrap();
+    assert!(fourth.status.success(), "{said}");
+    assert!(said.contains(note), "{said}");
     assert_eq!(ai.calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         std::fs::read_dir(library.join(".course2md/work"))

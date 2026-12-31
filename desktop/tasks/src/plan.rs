@@ -192,7 +192,7 @@ pub(crate) fn ensure_asr_capability(
         ),
         AsrProvider::Cpu => ensure!(
             environment.llama,
-            c2m_i18n::tr!("CPU 识别引擎尚未安装。请在设置的「应用」中查看安装方法。")
+            c2m_i18n::tr!("CPU 识别引擎尚未安装。请在设置的「关于应用」中查看安装方法。")
         ),
         AsrProvider::Npu => ensure!(
             environment.npu(),

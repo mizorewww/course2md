@@ -216,6 +216,29 @@ fn settings_and_status_never_print_saved_keys() {
 }
 
 #[test]
+fn removed_keys_are_not_left_in_the_backup() {
+    let cli = CliTest::new();
+    cli.config(
+        "# my notes\n[llm]\napi_key = 'secret-llm'\nbackups = [{ api_key = \"secret-backup\" }]\n[asr_api]\napi_key = \"secret-asr\"\n",
+    );
+    let read = |name: &str| {
+        std::fs::read_to_string(cli.dir.path().join("config/course2md").join(name)).unwrap()
+    };
+    assert!(cli.run(&["remove"]).status.success());
+    for name in ["config.toml", "config.toml.bak"] {
+        let text = read(name);
+        assert!(!text.contains("secret-llm"), "{text}");
+        assert!(!text.contains("secret-backup"), "{text}");
+        assert!(text.contains("secret-asr"), "{text}");
+    }
+    assert!(read("config.toml.bak").contains("# my notes"));
+    assert!(cli.run(&["remove", "--asr"]).status.success());
+    for name in ["config.toml", "config.toml.bak"] {
+        assert!(!read(name).contains("secret-"), "{}", read(name));
+    }
+}
+
+#[test]
 fn generated_template_parses_and_does_not_overwrite_existing_config() {
     let cli = CliTest::new();
     assert!(cli.run(&["config", "init"]).status.success());

@@ -336,6 +336,22 @@ fn read_document(note_dir: &Path, manifest: &artifact::Manifest) -> Result<artif
     )?)?)
 }
 
+/// Tells a person at the terminal where the note is.
+fn say_where(target: &Target, manifest: &artifact::Manifest) {
+    if progress::is_json() || progress::is_quiet() {
+        return;
+    }
+    eprintln_tr!(
+        "{}：{}",
+        if manifest.partial {
+            tr!("笔记已保存，部分处理未完成 / Notes saved with unfinished work")
+        } else {
+            tr!("笔记已生成 / Notes ready")
+        },
+        target.course_dir.display()
+    );
+}
+
 /// Reports the note a task published.
 fn emit_done(
     target: &Target,
@@ -546,6 +562,7 @@ impl Task<'_> {
                 // This CLI task already published a complete note: `--resume` sends nothing again.
                 let document = read_document(&target.course_dir, &manifest)?;
                 emit_done(target, &manifest, &[], &document.sections, self.started);
+                say_where(target, &manifest);
                 return Ok(());
             }
         }
@@ -632,17 +649,7 @@ impl Task<'_> {
             let _ = std::fs::remove_file(&media_path);
         }
         self.emit_done(&publication, &sections);
-        if !progress::is_json() && !progress::is_quiet() {
-            eprintln_tr!(
-                "{}：{}",
-                if manifest.partial {
-                    tr!("笔记已保存，部分处理未完成 / Notes saved with unfinished work")
-                } else {
-                    tr!("笔记已生成 / Notes ready")
-                },
-                target.course_dir.display()
-            );
-        }
+        say_where(target, manifest);
         Ok(())
     }
 
