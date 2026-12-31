@@ -554,6 +554,8 @@ impl CloudSpeech {
             self.control.request(
                 &crate::dispatch::RequestSpec {
                     service: "asr",
+                    backup: 0,
+                    replay_only: false,
                     purpose: "transcription",
                     description: &description,
                     endpoint: &self.url,

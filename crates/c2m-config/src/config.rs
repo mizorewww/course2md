@@ -469,6 +469,9 @@ impl PipelineConfig {
     pub fn redacted_for_identity(&self, out_dir: &Path) -> serde_json::Value {
         let mut cfg = self.clone();
         cfg.llm.api_key.clear();
+        // Who takes over when the service is unavailable does not make it another
+        // task: adding a backup and running again continues where it stopped.
+        cfg.llm.backups.clear();
         cfg.asr_api.api_key.clear();
         let mut value = serde_json::json!(cfg);
         value["out_dir"] = serde_json::json!(out_dir);

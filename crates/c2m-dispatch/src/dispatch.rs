@@ -96,6 +96,13 @@ pub struct Receipt {
 pub struct RequestSpec<'a> {
     /// The configured service ("llm", "asr"), resolved to its version.
     pub service: &'a str,
+    /// 0 for the task's chosen service of that kind, else the number of the backup
+    /// asked in its place: two services may share an address and a model and differ
+    /// only in their key, and what one refused says nothing about the other.
+    pub backup: usize,
+    /// Return a saved answer or the saved failure, and send nothing. An answer that
+    /// [`Repeats`] is reported as one only the first time in a run.
+    pub replay_only: bool,
     /// Ledger purpose, shared by retries of the same work.
     pub purpose: &'a str,
     /// Shown to the person when the request needs a decision.
@@ -252,6 +259,8 @@ struct Ledger {
     versions: Mutex<Option<std::collections::BTreeSet<String>>>,
     /// Cached receipt file stems from `requests/`, lazily populated once and updated on save.
     stems: Mutex<Option<ReceiptIndex>>,
+    /// The backup each kind of service has moved on to in this run, by service name.
+    services_in_use: Mutex<HashMap<String, usize>>,
 }
 
 /// How often safe boundaries re-read the task control file.
@@ -463,6 +472,33 @@ impl TaskControl {
         }
     }
 
+    /// Whether an earlier run of this task left requests a new one may find finished.
+    pub fn resumes_requests(&self) -> bool {
+        self.0.as_ref().is_some_and(|ledger| {
+            ledger
+                .with_stems(|index| !index.initial.is_empty())
+                .unwrap_or(false)
+        })
+    }
+
+    /// Which of its services of this kind the task uses now: 0, or the backup it moved
+    /// on to in an earlier step of this run.
+    pub fn service_in_use(&self, service: &str) -> usize {
+        self.0.as_ref().map_or(0, |ledger| {
+            lock_recover(&ledger.services_in_use)
+                .get(service)
+                .copied()
+                .unwrap_or(0)
+        })
+    }
+
+    /// The rest of this run asks backup `number`.
+    pub fn use_service(&self, service: &str, number: usize) {
+        if let Some(ledger) = &self.0 {
+            lock_recover(&ledger.services_in_use).insert(service.to_owned(), number);
+        }
+    }
+
     /// Sends one service request through this task's ledger.
     pub fn request(
         &self,
@@ -510,6 +546,36 @@ fn read_receipts(dir: &Path) -> Result<Vec<Receipt>> {
     Ok(result)
 }
 
+/// The name of backup `number` (from 1) of `service` in a task's service versions.
+pub fn backup_name(service: &str, number: usize) -> String {
+    format!("{service}-backup-{number}")
+}
+
+/// Whether `name` is one [`backup_name`] makes.
+pub fn is_backup_name(name: &str) -> bool {
+    name.contains("-backup-")
+}
+
+/// What a saved request that did not finish says, when it is not sent again.
+fn recorded_failure(old: Receipt) -> Failure {
+    let fallback = match old.state {
+        State::Rejected => crate::tr!("服务拒绝了此请求 / Service rejected this request"),
+        _ => crate::tr!("此请求未完成 / Request failed"),
+    };
+    Failure {
+        unsupported_response_format: old.unsupported_response_format,
+        refused_parameter: old.refused_parameter,
+        unusable: old.unusable,
+        repeats: old.repeats,
+        detail: old.detail,
+        ..Failure::with_status(
+            old.http_status,
+            false,
+            old.message.unwrap_or_else(|| fallback.into()),
+        )
+    }
+}
+
 impl Ledger {
     fn new(
         work_dir: &Path,
@@ -534,6 +600,7 @@ impl Ledger {
             seen_in_run: Mutex::new(HashMap::new()),
             versions: Mutex::new(None),
             stems: Mutex::new(None),
+            services_in_use: Mutex::new(HashMap::new()),
         }
     }
     fn control(&self) -> Result<Control> {
@@ -682,6 +749,8 @@ impl Ledger {
     ) -> std::result::Result<Reply, Failure> {
         let RequestSpec {
             service,
+            backup,
+            replay_only,
             purpose,
             description,
             endpoint,
@@ -690,11 +759,15 @@ impl Ledger {
             resend,
             secrets,
         } = *spec;
+        let (name, unversioned) = match backup {
+            0 => (service.to_owned(), endpoint.to_owned()),
+            n => (backup_name(service, n), format!("{endpoint}#{n}")),
+        };
         let service_version = self
             .service_versions
-            .get(service)
+            .get(&name)
             .cloned()
-            .unwrap_or_else(|| snapshot_id(&digest(endpoint.as_bytes())));
+            .unwrap_or_else(|| snapshot_id(&digest(unversioned.as_bytes())));
         let id_of = |version: &str, payload: &Value| {
             json_digest_object(&[
                 ("service_version", JsonField::Str(version)),
@@ -773,6 +846,24 @@ impl Ledger {
                 replayed: true,
             });
         }
+        if replay_only {
+            let Some(old) = old else {
+                return Err(Failure::local(""));
+            };
+            // As without `replay_only`: an answer that would only repeat is taken from
+            // its receipt once in a run, to follow what came of it. Asked for again,
+            // nothing did, and the request is due to be sent.
+            let repeats = old.repeats && {
+                let mut seen = lock_recover(&self.seen_in_run);
+                let first = !seen.contains_key(&stable_id);
+                seen.entry(stable_id).or_insert(SeenInRun::ReplayedRepeats);
+                first
+            };
+            return Err(Failure {
+                repeats,
+                ..recorded_failure(old)
+            });
+        }
         self.check_intent()?;
         let previous_in_run = {
             let mut seen = lock_recover(&self.seen_in_run);
@@ -803,23 +894,7 @@ impl Ledger {
                     }
                 };
                 if !can_retry_in_run {
-                    let fallback = match old.state {
-                        State::Rejected => {
-                            crate::tr!("服务拒绝了此请求 / Service rejected this request")
-                        }
-                        _ => crate::tr!("此请求未完成 / Request failed"),
-                    };
-                    return Err(Failure {
-                        unsupported_response_format: old.unsupported_response_format,
-                        refused_parameter: old.refused_parameter.clone(),
-                        unusable: old.unusable,
-                        detail: old.detail.clone(),
-                        ..Failure::with_status(
-                            old.http_status,
-                            false,
-                            old.message.clone().unwrap_or_else(|| fallback.into()),
-                        )
-                    });
+                    return Err(recorded_failure(old.clone()));
                 }
             }
         }
@@ -978,6 +1053,8 @@ mod tests {
             self.send_described(
                 &RequestSpec {
                     service,
+                    backup: 0,
+                    replay_only: false,
                     purpose,
                     description: purpose,
                     endpoint,
@@ -1364,6 +1441,8 @@ mod tests {
             ledger.send_described(
                 &RequestSpec {
                     service: "llm",
+                    backup: 0,
+                    replay_only: false,
                     purpose: "proofreading",
                     description: "segment",
                     endpoint: "https://example.test",
@@ -1408,6 +1487,8 @@ mod tests {
         let payload = serde_json::json!({"text":"one"});
         let spec = RequestSpec {
             service: "llm",
+            backup: 0,
+            replay_only: false,
             purpose: "proofreading",
             description: "segment",
             endpoint: "https://example.test",
@@ -1560,6 +1641,8 @@ mod tests {
             ledger.send_described(
                 &RequestSpec {
                     service: "llm",
+                    backup: 0,
+                    replay_only: false,
                     purpose: "proofreading",
                     description: "segment",
                     endpoint: "https://example.test",
@@ -1676,6 +1759,8 @@ mod tests {
         let ledger = Ledger::new(dir.path(), None, &Default::default()).unwrap();
         let spec = |payload: &'static Value, resend| RequestSpec {
             service: "llm",
+            backup: 0,
+            replay_only: false,
             purpose: "proofreading",
             description: "segment",
             endpoint: "https://example.test",
@@ -1997,6 +2082,8 @@ mod ephemeral_tests {
         TaskControl::default().request(
             &RequestSpec {
                 service: "llm",
+                backup: 0,
+                replay_only: false,
                 purpose: "summary",
                 description: "summary",
                 endpoint: "https://example.test",
@@ -2035,6 +2122,8 @@ mod ephemeral_tests {
             .request(
                 &RequestSpec {
                     service: "llm",
+                    backup: 0,
+                    replay_only: false,
                     purpose: "summary",
                     description: "summary",
                     endpoint: "https://example.test",

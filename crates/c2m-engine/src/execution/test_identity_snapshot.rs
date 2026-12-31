@@ -106,3 +106,25 @@ fn task_identity_bindings_match_saved_snapshots() {
         );
     }
 }
+
+/// Adding a backup service and running a task again continues it.
+#[test]
+fn backup_services_do_not_change_a_tasks_identity() {
+    let source = ("https://www.bilibili.com/video/BV1xx", "bilibili:BV1xx");
+    let plain = request(source.0, source.1, file());
+    let mut backed = plain.clone();
+    backed.config.llm.backups = vec![c2m_config::llm_settings::BackupService {
+        base_url: "https://backup.example/v1".into(),
+        api_key: "secret-backup".into(),
+        model: "backup".into(),
+        ..Default::default()
+    }];
+    backed
+        .service_versions
+        .insert(crate::dispatch::backup_name("llm", 1), "service-v9".into());
+    let binding = |request: &execution::Request| {
+        let cfg = request.resolve().unwrap();
+        request.binding(&cfg).unwrap()
+    };
+    assert_eq!(binding(&plain), binding(&backed));
+}

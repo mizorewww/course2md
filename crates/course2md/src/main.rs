@@ -441,6 +441,9 @@ fn run(cli: Cli, no_args: bool) -> anyhow::Result<()> {
                     cleared.push(name.to_string());
                 }
             }
+            if !cfg.llm.backups.is_empty() {
+                cleared.push("llm.backups".to_string());
+            }
             if course2md::login::codex::remove_credentials()? {
                 cleared.push("codex".to_string());
             }
@@ -649,6 +652,8 @@ fn summarize_note(
     }
     let mut settings = file.llm.clone();
     settings.api_key.clear();
+    // As for any task: adding a backup continues the same summary.
+    settings.backups.clear();
     // A note's task id was its version id, so a summary started before notes were
     // flat continues from its saved progress.
     let mut task_id = format!(
