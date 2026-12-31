@@ -202,9 +202,77 @@ pub fn markdown(text: &str) -> String {
     blocks(text).join("\n\n")
 }
 
+/// `text` with its lines and paragraphs run together: a space between them, except
+/// beside full-width punctuation, which carries its own ("做的。移项", not "做的。 移项").
+pub fn one_line(text: &str) -> String {
+    let spaced = join_lines(text, |_, _| true);
+    let joined = join_lines(text, needs_space);
+    // The space can be what keeps a price from opening a formula: "$5。 $x$".
+    if joined.contains('$') && formula_sources(&joined) != formula_sources(&spaced) {
+        return spaced;
+    }
+    joined
+}
+
+/// The formulas in `text`, whatever their spacing.
+fn formula_sources(text: &str) -> Vec<String> {
+    math::pieces(text)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Math { latex, .. } => Some(latex.split_whitespace().collect()),
+            Piece::Text(_) => None,
+        })
+        .collect()
+}
+
+/// Whether a line that begins with `after` needs a space from the text before it.
+fn needs_space(text: &str, after: char) -> bool {
+    let Some(before) = text.chars().next_back() else {
+        return true;
+    };
+    // A web address goes on until a space.
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    if word.contains("://") || word.contains("www.") {
+        return true;
+    }
+    let wide_mark = |c: char| {
+        matches!(c,
+            '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}'
+            | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff40}'
+            | '\u{ff5b}'..='\u{ff65}')
+    };
+    let wide_letter = |c: char| {
+        matches!(c,
+            '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+    };
+    // Chinese shares these with English; the letter on the other side tells which it is.
+    let shared_mark = |c: char| matches!(c, '“' | '”' | '‘' | '’' | '…' | '—');
+    !(wide_mark(before)
+        || wide_mark(after)
+        || shared_mark(before) && wide_letter(after)
+        || wide_letter(before) && shared_mark(after))
+}
+
+fn join_lines(text: &str, space: impl Fn(&str, char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split('\n');
+    out.push_str(lines.next().unwrap_or_default());
+    for line in lines {
+        let line = line.trim_start();
+        out.truncate(out.trim_end().len());
+        // After a blank line, the next one decides.
+        if line.chars().next().is_some_and(|after| space(&out, after)) {
+            out.push(' ');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// `text` on one line, for a list item or a part of an excerpt: its formulas stay in it.
 pub fn inline_markdown(text: &str) -> String {
-    let flat = text.replace('\n', " ");
+    let flat = one_line(text);
     let pieces = math::pieces(&flat);
     let has_formula = pieces
         .iter()
@@ -222,7 +290,7 @@ pub fn inline_markdown(text: &str) -> String {
 /// A heading or title: never a formula, always the text as written.
 pub fn plain_inline_markdown(text: &str) -> String {
     let mut out = String::new();
-    escape_inline(&text.replace('\n', " "), true, &mut out);
+    escape_inline(&one_line(text), true, &mut out);
     out
 }
 
@@ -611,13 +679,46 @@ pub fn marked_markdown(text: &str, marks: &[Range<usize>], highlight: Rgba) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks, formula_of, inline_markdown, markdown, marked_markdown, piece_sources};
+    use super::{
+        blocks, formula_of, inline_markdown, markdown, marked_markdown, one_line, piece_sources,
+    };
 
     fn source_of(text: &str) -> Vec<&str> {
         piece_sources(text)
             .iter()
             .map(|(range, _)| &text[range.clone()])
             .collect()
+    }
+
+    #[test]
+    fn lines_run_together_without_a_space_beside_full_width_punctuation() {
+        assert_eq!(
+            one_line("计算机是怎么做的。\n\n移项整理"),
+            "计算机是怎么做的。移项整理"
+        );
+        assert_eq!(one_line("他说“好。”\n\n“行”"), "他说“好。” “行”");
+        assert_eq!(one_line("他说“好”\n移项"), "他说“好”移项");
+        // Subtitles often have no punctuation: the space is then all that parts them.
+        assert_eq!(one_line("讲到这里\n\n下次继续"), "讲到这里 下次继续");
+        assert_eq!(
+            one_line("It works.\n\n  Next, “why”\nso"),
+            "It works. Next, “why” so"
+        );
+        assert_eq!(one_line("해요.\n\n다음"), "해요. 다음");
+        assert_eq!(inline_markdown("要点。\n$x$ 是"), "要点。$x$ 是");
+        assert_eq!(
+            one_line("见 https://a.b/c\n（第三章）"),
+            "见 https://a.b/c （第三章）"
+        );
+        // A price must not pair with the formula after it, nor open one itself.
+        for text in [
+            "一件的售价是 $5。\n\n$x$ 是数量，得到 $y$。",
+            "从 $5 涨到 $6。\n\n便宜。\n\n$x$ 是数量",
+            "售价 5$\n（即$x$）",
+        ] {
+            let spaced = text.replace("\n\n", " ").replace('\n', " ");
+            assert_eq!(source_of(&one_line(text)), source_of(&spaced));
+        }
     }
 
     #[test]
