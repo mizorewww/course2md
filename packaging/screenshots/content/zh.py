@@ -13,7 +13,6 @@ EIGEN = {
         r"对角化 $A=PDP^{-1}$ 让 $A^k=PD^kP^{-1}$ 的计算变得简单。",
         r"幂迭代以 $|\lambda_2/\lambda_1|$ 的速度收敛到主特征向量。",
     ],
-    # One paragraph each: the screenshot cards put a space between paragraphs, which Chinese does not use.
     "sections": [
         (0, "为什么要研究特征向量", "矩阵的几个特殊方向。", [
             "欢迎回来。今天我们要认识线性代数里最有用的概念之一。无论是在物理、统计还是机器学习里，你遇到的几乎每个矩阵都有几个特殊的方向，一旦找到这些方向，这个矩阵就变得容易理解多了。"]),
