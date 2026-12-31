@@ -1813,7 +1813,7 @@ YouTube 或 Bilibili 链接、BV 号或 AV 号	YouTube 或 Bilibili 链接、BV 
 （输入隐藏；无密钥的本地服务可留空） / API key (hidden; leave blank for a local service without authentication)	（输入隐藏；无密钥的本地服务可留空）	API key (hidden; leave blank for a local service without authentication)	（輸入隱藏；無金鑰的本地服務可留空）	(入力は非表示になります。キーのないローカル サービスは空白のままにすることができます)
 （输出 json）	（输出 json）	(output json)	（輸出 json）	（json を出力）
 ，或 Hugging Face 仓库名（如 org/model）	，或 Hugging Face 仓库名（如 org/model）	, or Hugging Face repository name (such as org/model)	，或 Hugging Face 儲存庫名（如 org/model）	、または Hugging Face リポジトリ名（org/model など）
-；	；	; 	；	;
+；	；	; 	；	；
 上传音频，返回转写文字	上传音频，返回转写文字	Uploads audio and returns a transcript	上傳音訊，傳回轉寫文字	音声をアップロードし、文字起こしを返します
 主页	主页	Home	首頁	ホーム
 使用 ChatGPT 订阅，不需要 API Key	使用 ChatGPT 订阅，不需要 API Key	Uses your ChatGPT subscription; no API key needed	使用 ChatGPT 訂閱，不需要 API 金鑰	ChatGPT のサブスクリプションを使用し、API キーは不要です
