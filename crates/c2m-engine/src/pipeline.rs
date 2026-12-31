@@ -25,8 +25,6 @@ const TASK_ID_PREFIX_LEN: usize = 24;
 const STEM_MAX_CHARS: usize = 40;
 /// Screenshot checkpoint files are digest-verified across this many parallel lanes.
 const FRAME_DIGEST_LANES: usize = 4;
-/// How much transcript the language guess reads.
-const LANGUAGE_SAMPLE_CHARS: usize = 4000;
 
 /// One message for an empty screenshot result.
 const NO_SCREENSHOTS: &str = "未提取到截图";
@@ -1387,15 +1385,12 @@ impl Task<'_> {
         language: &str,
         outcomes: &mut Outcomes,
     ) -> Result<Vec<timeline::Section>> {
-        let mut sample = String::new();
-        for event in sections.iter().flat_map(|section| &section.speech) {
-            if sample.len() >= LANGUAGE_SAMPLE_CHARS {
-                break;
-            }
-            sample.push_str(&event.text);
-            sample.push(' ');
-        }
-        let detected = crate::language::detect(&sample);
+        let detected = crate::language::detect_spoken(
+            sections
+                .iter()
+                .flat_map(|section| &section.speech)
+                .map(|event| event.text.as_str()),
+        );
         if crate::language::already_in(detected, language) {
             tracing::info!(
                 language,

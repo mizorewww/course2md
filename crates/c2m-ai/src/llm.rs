@@ -69,6 +69,47 @@ impl ProofreadingRule {
     }
 }
 
+/// What the language of the transcript adds to a system prompt. The prompts are written
+/// in Chinese, and a model may slide into it with a video in another language. A
+/// Chinese transcript, or one whose language is not clear, needs no note, so those
+/// requests are the same as before there was one.
+#[derive(Clone, Copy)]
+pub(crate) struct LanguageNote(fn(&str) -> String);
+
+impl LanguageNote {
+    pub(crate) const PROOFREADING: Self = Self(|language| {
+        format!(
+            " 这份逐字稿的主要语言是 {language}：按该语言的书写习惯校对，不要译成其他语言；夹杂的其他语言保持原样。"
+        )
+    });
+    pub(crate) const SUMMARY: Self = Self(|language| {
+        format!(
+            " 视频的主要语言是 {language}：tldr、key_points 和 outline 的文字全部用该语言书写。"
+        )
+    });
+
+    /// `system` for a transcript in `language`, a code [`crate::language::detect`] gives.
+    pub(crate) fn add(self, system: &str, language: Option<&str>) -> String {
+        match language.filter(|code| !matches!(*code, "zh" | "zh-Hans")) {
+            Some(code) => format!("{system}{}", (self.0)(crate::language::english_name(code))),
+            None => system.to_owned(),
+        }
+    }
+
+    /// `body` as a version without notes sent it, when it has `system` with one.
+    pub(crate) fn remove(
+        self,
+        body: &serde_json::Value,
+        system: &str,
+    ) -> Option<serde_json::Value> {
+        crate::language::TARGETS
+            .iter()
+            .map(|(code, _)| self.add(system, Some(code)))
+            .find(|noted| noted != system && contains_string(body, noted))
+            .map(|noted| replace_string(body, &noted, system))
+    }
+}
+
 /// The connection test's question; see [`PROOFREADING_RULE`].
 const TEST_QUESTION: &str = "只回复两个字符：ok";
 
@@ -840,6 +881,12 @@ pub fn polish_sections_report(
     if attempted == 0 {
         return Ok(PolishReport::default());
     }
+    let language = crate::language::detect_spoken(
+        sections
+            .iter()
+            .flat_map(|section| &section.speech)
+            .map(|event| event.text.as_str()),
+    );
     let mut chunks = Vec::new();
     if s.vision {
         for section in sections
@@ -861,7 +908,7 @@ pub fn polish_sections_report(
         chunks,
         attempted,
         control,
-        |items, image| build_chat_body(s, items, image),
+        |items, image| build_chat_body(s, language, items, image),
         apply_polish,
     )?;
     for section in sections.iter_mut() {
@@ -1065,10 +1112,12 @@ fn warn_once(warned: &std::sync::atomic::AtomicBool, msg: &str) {
 /// 构造 /chat/completions 请求体（独立出来便于单测覆盖视觉路径）。
 fn build_chat_body(
     s: &LlmSettings,
+    language: Option<&str>,
     items: &[&str],
     image_b64: Option<&str>,
 ) -> Result<serde_json::Value> {
     let system = PROOFREADING_RULE.system(effective_prompt(s), image_b64.is_some());
+    let system = LanguageNote::PROOFREADING.add(&system, language);
     let mut content = vec![serde_json::json!({
         "type": "text",
         "text": batch_payload(items)?,
@@ -1087,21 +1136,30 @@ fn build_chat_body(
     ))
 }
 
-/// The same proofreading request as earlier CLI versions sent it in another interface
-/// language: `body` with its system text in that language's wording.
+/// The same proofreading request as earlier versions sent it: without the note about
+/// the transcript's language, and as CLI versions up to 2.0.1 worded the system text
+/// in another interface language.
 fn former_proofreading_bodies(s: &LlmSettings, body: &serde_json::Value) -> Vec<serde_json::Value> {
     let prompt = effective_prompt(s);
-    let Some(vision) = [false, true]
-        .into_iter()
-        .find(|&vision| contains_string(body, &PROOFREADING_RULE.system(prompt, vision)))
-    else {
-        return Vec::new();
-    };
-    let current = PROOFREADING_RULE.system(prompt, vision);
-    FORMER_PROOFREADING_RULES
-        .iter()
-        .map(|rule| replace_string(body, &current, &rule.system(prompt, vision)))
-        .collect()
+    for vision in [false, true] {
+        let current = PROOFREADING_RULE.system(prompt, vision);
+        let plain = LanguageNote::PROOFREADING.remove(body, &current);
+        let plain = match &plain {
+            Some(plain) => plain,
+            None if contains_string(body, &current) => body,
+            None => continue,
+        };
+        return (plain != body)
+            .then(|| plain.clone())
+            .into_iter()
+            .chain(
+                FORMER_PROOFREADING_RULES
+                    .iter()
+                    .map(|rule| replace_string(plain, &current, &rule.system(prompt, vision))),
+            )
+            .collect();
+    }
+    Vec::new()
 }
 
 fn contains_string(value: &serde_json::Value, text: &str) -> bool {
@@ -1486,12 +1544,10 @@ impl<'a> Chat<'a> {
                 resend: self.resend,
                 secrets: &secrets,
             },
-            || {
-                if self.purpose == Purpose::Proofreading {
-                    former_proofreading_bodies(s, identity)
-                } else {
-                    Vec::new()
-                }
+            || match self.purpose {
+                Purpose::Proofreading => former_proofreading_bodies(s, identity),
+                Purpose::Summary => crate::summarize::former_bodies(identity),
+                Purpose::Translation => Vec::new(),
             },
             || {
                 let mut request = self.agent.post(&url);
@@ -2314,12 +2370,12 @@ mod tests {
     fn chat_body_text_vs_vision() {
         let s = test_settings();
         let items = ["hello"];
-        let text_only = build_chat_body(&s, &items, None).unwrap();
+        let text_only = build_chat_body(&s, None, &items, None).unwrap();
         let user: &Vec<serde_json::Value> = text_only["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 1);
         assert_eq!(user[0]["type"], "text");
 
-        let vision = build_chat_body(&s, &items, Some("aGVsbG8=")).unwrap();
+        let vision = build_chat_body(&s, None, &items, Some("aGVsbG8=")).unwrap();
         let user: &Vec<serde_json::Value> = vision["messages"][1]["content"].as_array().unwrap();
         assert_eq!(user.len(), 2, "带图时附 image_url 内容块");
         assert_eq!(user[1]["type"], "image_url");
@@ -2333,6 +2389,63 @@ mod tests {
             sys.contains("\"segments\""),
             "系统提示与 response_format=json_object 同为 segments 对象契约"
         );
+    }
+
+    /// Issue 109: the prompts are in Chinese, so they name the language of a transcript
+    /// in another one; what earlier versions sent without that is still found.
+    #[test]
+    fn the_prompt_names_the_language_and_its_former_wording_is_kept() {
+        let items = ["So today we talk about eigenvalues."];
+        for provider in [LlmProvider::OpenAiCompatible, LlmProvider::Codex] {
+            let s = LlmSettings {
+                provider,
+                ..test_settings()
+            };
+            for image in [None, Some("aGVsbG8=")] {
+                let plain = build_chat_body(&s, None, &items, image).unwrap();
+                for unnamed in ["zh", "zh-Hans"] {
+                    let body = build_chat_body(&s, Some(unnamed), &items, image).unwrap();
+                    assert_eq!(body, plain, "{unnamed}");
+                }
+                let english = build_chat_body(&s, Some("en"), &items, image).unwrap();
+                assert!(english.to_string().contains("主要语言是 English"));
+                let former = former_proofreading_bodies(&s, &english);
+                assert_eq!(former[0], plain);
+                assert_eq!(former[1..], former_proofreading_bodies(&s, &plain)[..]);
+                assert_eq!(former.len(), 1 + FORMER_PROOFREADING_RULES.len());
+                // Also inside what the ledger keeps of a request sent another way.
+                let full = serde_json::json!({"budget": "full", "request": english});
+                assert_eq!(
+                    former_proofreading_bodies(&s, &full)[0],
+                    serde_json::json!({"budget": "full", "request": plain})
+                );
+            }
+        }
+    }
+
+    /// A proofread English transcript finished by 3.0.3 is not paid for again.
+    #[test]
+    fn a_request_finished_without_the_language_note_is_not_sent_again() {
+        let text = "So today we are going to talk about the most important idea in linear \
+                    algebra, and that is what we call the eigenvalues of a matrix.";
+        let (url, bodies) = scripted_service(|_, items| streamed(&proofread(items), "stop"));
+        let s = polish_settings(url, 1);
+        let work = tempfile::tempdir().unwrap();
+        let open = || crate::dispatch::TaskControl::open(work.path(), Default::default()).unwrap();
+        let control = open();
+        let plain = build_chat_body(&s, None, &[text], None).unwrap();
+        Chat::new(&s, Purpose::Proofreading, &control)
+            .send(&plain, "", Default::default(), false, &|_, _| Ok(()))
+            .unwrap();
+        let mut sections = one_section(&[text]);
+        let report = polish_sections_report(&mut sections, Path::new(""), &s, &open()).unwrap();
+        assert_eq!(
+            (report.succeeded, report.failed),
+            (1, 0),
+            "{:?}",
+            report.note
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -3490,7 +3603,7 @@ mod tests {
             scripted_service(|_, _| streamed(r#"{"segments":[{"id":0,"text":"好"}]}"#, "stop"));
         let settings = polish_settings(url, 1);
         let chat = Chat::new(&settings, Purpose::Proofreading, &control);
-        let body = build_chat_body(&settings, &["原文"], None).unwrap();
+        let body = build_chat_body(&settings, None, &["原文"], None).unwrap();
         let first = chat
             .segments(&body, "seg", &["原文"], Some(256), false)
             .unwrap();
