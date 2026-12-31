@@ -12,6 +12,7 @@
 //! | `choice_items` | Menu items that pick one value |
 //! | `Confirm`, `confirm_host`, `dismiss_confirm`, `modal_open` | `MaterialDialog` is an element in the tree; a question asked from a handler needs one host |
 //! | `status_line` | Text with " · " between parts, breaking only between parts |
+//! | `progress_bar` | The app's bars have no stop dot; the kit's `progress` helpers always draw it |
 //! | `page_title`, `tip_button` | A page title one step up, an icon button named by its tooltip |
 //!
 //! `task_actions` is not here: the choice of actions is about tasks, not generic, so it
@@ -30,6 +31,19 @@ use std::{rc::Rc, sync::Arc};
 
 fn child_id(id: &ElementId, name: impl Into<SharedString>) -> ElementId {
     ElementId::NamedChild(Arc::new(id.clone()), name.into())
+}
+
+/// Linear progress named by `label`: a measured fraction, or `None` while nothing is
+/// measured. Every bar in the app comes from here, so none has the dot Material draws
+/// at the track's end; beside other content it reads as a stray pixel.
+pub fn progress_bar(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    fraction: Option<f32>,
+) -> LinearProgress {
+    LinearProgress::new(id, label)
+        .value(fraction)
+        .stop_indicator(false)
 }
 
 /// One status line: `parts` separated by " · ", each a flex child, so a line breaks

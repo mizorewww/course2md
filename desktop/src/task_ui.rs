@@ -242,7 +242,8 @@ fn task_support_line(id: &str, support: String) -> Stateful<Div> {
         .whitespace_normal()
 }
 
-fn stage_row(stage: TaskStage, window: &mut Window, cx: &mut App) -> Div {
+fn stage_row(stage: TaskStage, cx: &mut App) -> Div {
+    let title = SharedString::from(stage.title);
     let icon_id = SharedString::from(format!("{}-icon", stage.id));
     let status_id = SharedString::from(format!("{}-status", stage.id));
     let progress_id = SharedString::from(format!("{}-progress", stage.id));
@@ -260,7 +261,7 @@ fn stage_row(stage: TaskStage, window: &mut Window, cx: &mut App) -> Div {
         ),
     };
     let icon: AnyElement = if stage.status.running() && stage.fraction.is_none() {
-        icon_spinner(icon_id, stage.title.clone(), ICON_SLOT, cx)
+        icon_spinner(icon_id, title.clone(), ICON_SLOT, cx)
     } else {
         Icon::from(stage.status.icon())
             .size(ICON_SLOT)
@@ -278,7 +279,7 @@ fn stage_row(stage: TaskStage, window: &mut Window, cx: &mut App) -> Div {
                 .items_start()
                 .gap(rem(16.))
                 .child(
-                    semantic_label(SharedString::from(stage.id.clone()), stage.title, icon)
+                    semantic_label(SharedString::from(stage.id), title.clone(), icon)
                         .whitespace_nowrap()
                         .flex_shrink_0(),
                 )
@@ -293,11 +294,11 @@ fn stage_row(stage: TaskStage, window: &mut Window, cx: &mut App) -> Div {
         .when_some(
             stage.fraction.filter(|_| stage.status.running()),
             |row, fraction| {
-                row.child(
-                    div()
-                        .pl(LABEL_INSET)
-                        .child(progress(progress_id, fraction, window, cx)),
-                )
+                row.child(div().pl(LABEL_INSET).child(ui::progress_bar(
+                    progress_id,
+                    title,
+                    Some(fraction),
+                )))
             },
         )
 }
@@ -1551,16 +1552,11 @@ impl TasksPage {
                 .w_full()
                 .min_w_0()
                 .gap(rem(8.))
-                .child(
-                    LinearProgress::new(
-                        SharedString::from(format!("task-progress-{id}")),
-                        current.map_or("", |stage| stage.title.as_str()).to_owned(),
-                    )
-                    .value(current.and_then(|stage| stage.fraction))
-                    // The lines below say how far the stage is; the dot at the track's
-                    // end read as a stray pixel beside the card's actions.
-                    .stop_indicator(false),
-                )
+                .child(ui::progress_bar(
+                    SharedString::from(format!("task-progress-{id}")),
+                    current.map_or("", |stage| stage.title.as_str()).to_owned(),
+                    current.and_then(|stage| stage.fraction),
+                ))
                 .children(lines.iter().enumerate().map(|(index, line)| {
                     let key = if index == 0 {
                         format!("task-measure-{id}")
@@ -1684,7 +1680,7 @@ impl TasksPage {
                 .w_full()
                 .min_w_0()
                 .gap(rem(10.))
-                .children(stages.into_iter().map(|stage| stage_row(stage, window, cx)))
+                .children(stages.into_iter().map(|stage| stage_row(stage, cx)))
         });
 
         let buttons = actions.iter().map(|action| {
@@ -1754,7 +1750,7 @@ impl TasksPage {
                     view.children(
                         self.task_stage_rows(task, cx)
                             .into_iter()
-                            .map(|stage| stage_row(stage, window, cx)),
+                            .map(|stage| stage_row(stage, cx)),
                     )
                 });
             let key = format!("task-detail-{id}");
