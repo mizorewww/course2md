@@ -9,7 +9,9 @@ app (Contents/MacOS may hold only code). macOS builds are universal; the app is
 arm64-only, so their Mach-O files are thinned to arm64, and the Python
 framework links the release zip flattened into copies are restored.
 
-The version and hashes come from the release's SHA2-256SUMS.
+The version and hashes come from the release's SHA2-256SUMS. Take the newest
+release for every course2md release: YouTube changes its player every few weeks,
+and an older yt-dlp then cannot solve its challenges and finds no video.
 """
 from pathlib import Path, PurePosixPath
 import platform
@@ -19,18 +21,18 @@ import zipfile
 
 from ffmpeg_bundle import download
 
-YTDLP_VERSION = "2026.08.19"
+YTDLP_VERSION = "2026.12.12"
 YTDLP_ZIPS = {
     ("Darwin", "arm64"): ("yt-dlp_macos.zip", "yt-dlp_macos",
-                          "07e54b0865303c864006925913bce2604f8ee8cc6f18699bac9c309f9328a6d8"),
+                          "29148ce37b511c90c7df1972b0c42746b20eef22dfc307224a1364ca3b5e1991"),
     ("Windows", "AMD64"): ("yt-dlp_win.zip", "yt-dlp.exe",
-                           "30b4c14aafab6082becff7881e41b76df46dc43ea7633479410a91e29da492bf"),
+                           "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7"),
     ("Windows", "ARM64"): ("yt-dlp_win_arm64.zip", "yt-dlp.exe",
-                           "2ad49db7429a6204721f711a44199a8c9fa8d5df2183dd7fedc4ef6c9e2e50d3"),
+                           "90c1380673d50cf1e5d864328e04036c2199d08ea4205a165ddb386fa9364e1f"),
     ("Linux", "x86_64"): ("yt-dlp_linux.zip", "yt-dlp_linux",
-                          "32e72032766bef9199d99d15beb69fd52e46df8f8b06f0d8745db59e04d339e9"),
+                          "37490532c844b62736f0625b355ef7af7f9006ffc7a7fcb51a4a0edd07294367"),
     ("Linux", "aarch64"): ("yt-dlp_linux_aarch64.zip", "yt-dlp_linux_aarch64",
-                           "4e27ad43f3a34bacffd078694eb3edbb4e3b378e7da44edab2be02e98555516e"),
+                           "e8d0d7891d24b558aa8d99bcd159b0bc9673c07c85c3fb3ba492df8ebae08d16"),
 }
 DIRECTORY = "yt-dlp"
 MACHO_MAGICS = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
