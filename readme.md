@@ -80,7 +80,7 @@ Notes live in a library with nested folders, drag and drop, and search that cove
 
 ### Let it work in the background
 
-Conversions run as tasks you can pause, resume and reorder. Each step shows its progress, and model downloads show their size, speed and time left. If one part fails, read what finished and redo only the rest.
+Conversions run as tasks you can pause, resume and reorder. Each step shows its progress, and model downloads show their size, speed and time left. If one part fails, read what finished and redo only the rest. Tasks go on when you close the window: open it again from the Dock on macOS, or from the notification area icon on Windows.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/tasks-dark.png">

@@ -80,7 +80,7 @@ macOS 也可以用 Homebrew 安装：`brew install --cask mizorewww/tap/course2m
 
 ### 在后台处理
 
-转换作为任务在后台运行，可以暂停、继续和调整顺序。每一步都显示进度，模型下载显示大小、速度和剩余时间。某一部分失败时，可以先阅读已完成的内容，只补做失败的部分。
+转换作为任务在后台运行，可以暂停、继续和调整顺序。每一步都显示进度，模型下载显示大小、速度和剩余时间。某一部分失败时，可以先阅读已完成的内容，只补做失败的部分。关闭窗口后任务会继续：macOS 点程序坞图标、Windows 点通知区域图标可重新打开窗口。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/tasks-dark.png">
