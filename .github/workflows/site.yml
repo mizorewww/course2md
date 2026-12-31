@@ -1,0 +1,84 @@
+name: site
+
+# Publishes the landing page, https://vibewatching.xyz, for the latest stable
+# release: when the page changes and when a release is out.
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', 'packaging/build_site.py', 'packaging/versioning.py', '.github/workflows/site.yml']
+  # Releases created with GITHUB_TOKEN emit no release event, so chain on the workflow.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  workflow_dispatch:
+
+# One whole run after another, so that the last to publish has the newest page. A
+# failed release publishes nothing and must not push out a run that waits.
+concurrency:
+  group: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success' && github.run_id || 'site' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # After a dry run or a prerelease, this publishes the same page again.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.build.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Test the page
+        run: python3 -m unittest discover -s packaging -p 'test_build_site.py'
+      - name: Build for the latest stable release
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          python3 packaging/build_site.py "$latest" "$RUNNER_TEMP/site"
+          # Nothing is built while main holds the page for a version still to come.
+          if [ -d "$RUNNER_TEMP/site" ]; then echo "publish=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.publish == 'true'
+        with:
+          name: site
+          path: ${{ runner.temp }}/site
+          if-no-files-found: error
+
+  # Apart from the build, so that none of the repository's code runs beside the token.
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+      - name: Publish to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Add the CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID secrets (see docs/PACKAGING.md)."
+            exit 1
+          fi
+          npx --yes wrangler@4.177.0 pages deploy site --project-name course2md --branch main --commit-dirty=true
+      - name: Check the published page
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS "https://vibewatching.xyz/?check=$GITHUB_RUN_ID-$attempt" -o en.html && cmp en.html site/index.html &&
+              curl -fsS "https://vibewatching.xyz/zh/?check=$GITHUB_RUN_ID-$attempt" -o zh.html && cmp zh.html site/zh/index.html; then
+              echo "https://vibewatching.xyz is the page that was built"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://vibewatching.xyz is not the page that was built"
+          exit 1
