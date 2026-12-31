@@ -63,8 +63,8 @@ API 密钥（输入不显示）/ API key (hidden)	API 密钥（输入不显示�
 Apple 原生后端可用 / Apple native backend available	Apple 原生后端可用	Apple native backend available	Apple 原生後端可用	Apple ネイティブバックエンドが利用可能
 Apple 和 NPU 模型由各自后端管理 / Apple and NPU models are managed by their backends.	Apple 和 NPU 模型由各自后端管理	Apple and NPU models are managed by their backends.	Apple 和 NPU 模型由各自後端管理	Apple モデルと NPU モデルはそれぞれのバックエンドによって管理されます
 Apple 平台	Apple 平台	Apple platform	Apple 平臺	Apple プラットフォーム
-Apple 芯片	Apple 芯片	Apple chip	Apple 晶片	Apple チップ
-Apple 芯片 (arm64)	Apple 芯片 (arm64)	Apple chip (arm64)	Apple 晶片 (arm64)	Appleチップ(arm64)
+Apple 芯片	Apple 芯片	Apple silicon	Apple 晶片	Apple チップ
+Apple 芯片 (arm64)	Apple 芯片 (arm64)	Apple silicon (arm64)	Apple 晶片 (arm64)	Appleチップ(arm64)
 Apple 芯片本机识别	Apple 芯片本机识别	On-device recognition on Apple silicon	Apple 晶片本機辨識	Apple チップでのローカル音声認識
 Apple 识别模型 · {}	Apple 识别模型 · {}	Apple speech model · {}	Apple 辨識模型 · {}	Apple 音声認識モデル · {}
 Apple 识别程序	Apple 识别程序	Apple speech recognizer	Apple 辨識程式	Apple 音声認識プログラム
@@ -85,7 +85,7 @@ Bilibili 返回未知扫码状态，请重试 / Bilibili returned an unknown QR 
 Bilibili：{}	Bilibili：{}	Bilibili: {}	Bilibili：{}	Bilibili：{}
 COURSE2MD_BIN 指向的文件不存在：{}	COURSE2MD_BIN 指向的文件不存在：{}	The file pointed to by COURSE2MD_BIN does not exist: {}	COURSE2MD_BIN 指向的檔案不存在：{}	COURSE2MD_BIN が指すファイルが存在しません: {}
 CPU 架构	CPU 架构	CPU architecture	CPU 架構	CPUアーキテクチャ
-CPU 识别引擎尚未安装。请在设置的「应用」中查看安装方法。	CPU 识别引擎尚未安装。请在设置的「应用」中查看安装方法。	The CPU speech engine is not installed. See the installation steps in Settings → Application.	CPU 語音辨識引擎尚未安裝。請在設定的「應用」中查看安裝方式。	CPU 音声認識エンジンがインストールされていません。設定の「アプリ」でインストール方法を確認してください。
+CPU 识别引擎尚未安装。请在设置的「关于应用」中查看安装方法。	CPU 识别引擎尚未安装。请在设置的「关于应用」中查看安装方法。	The CPU speech engine is not installed. See the installation steps in Settings → Application.	CPU 語音辨識引擎尚未安裝。請在設定的「關於應用程式」中查看安裝方式。	CPU 音声認識エンジンがインストールされていません。設定の「アプリ情報」でインストール方法を確認してください。
 CPU（较慢）	CPU（较慢）	CPU (slower)	CPU（較慢）	CPU (低速)
 Codex 模型目录无法解析 / Cannot parse the Codex model catalog	Codex 模型目录无法解析	Cannot parse the Codex model catalog	Codex 模型目錄無法解析	Codex モデル カタログを解析できません
 Codex 模型目录缺少 models / Codex model catalog is missing models	Codex 模型目录缺少 models	Codex model catalog is missing models	Codex 模型目錄缺少 models	Codex モデル カタログに models がありません
@@ -196,7 +196,7 @@ stdout 管道已配置	stdout 管道已配置	The stdout pipe is configured	stdo
 、	、	, 	、	、
 《{}》{}	《{}》{}	《{}》{}	《{}》{}	《{}》{}
 《{}》的笔记操作	《{}》的笔记操作	Note actions for “{}”	《{}》的筆記操作	「{}」のノート操作
-「未分类」已被使用，请换一个文件夹名称	「未分类」已被使用，请换一个文件夹名称	"Uncategorized" is already in use; choose a different folder name	「未分類」已被使用，請換一個資料夾名稱	「未分類」は既に使用されています。別のフォルダー名にしてください
+「未分类」已被使用，请换一个文件夹名称	「未分类」已被使用，请换一个文件夹名称	"Unfiled" is already in use; choose a different folder name	「未分類」已被使用，請換一個資料夾名稱	「未分類」は既に使用されています。別のフォルダー名にしてください
 上一个 Codex 请求尚未完成	上一个 Codex 请求尚未完成	The previous Codex request has not yet completed	上一個 Codex 請求尚未完成	前の Codex リクエストはまだ完了していません
 上一处	上一处	Previous match	上一處	前の一致
 上一张	上一张	Previous	上一張	前へ
@@ -419,7 +419,7 @@ macOS 不允许终端读取 {} 的数据。请在“系统设置 › 隐私与�
 关闭提示	关闭提示	Dismiss	關閉提示	閉じる
 关闭过渡动画和进度条的流动效果	关闭过渡动画和进度条的流动效果	Turn off transition animations and the flowing effect on progress bars	關閉過渡動畫和進度條的流動效果	プログレスバーのトランジションアニメーションとフロー効果をオフにする
 关闭这份笔记的导出提示	关闭这份笔记的导出提示	Turn off the export prompt for this note	關閉這份筆記的匯出提示	このノートのエクスポート プロンプトをオフにする
-其中的笔记会移到未分类	其中的笔记会移到未分类	The notes there will be moved to Uncategorized	其中的筆記會移到未分類	そこにあるノートは未分類に移動されます
+其中的笔记会移到未分类	其中的笔记会移到未分类	The notes there will be moved to Unfiled	其中的筆記會移到未分類	そこにあるノートは未分類に移動されます
 内容仍在处理中，请停止后重新定位	内容仍在处理中，请停止后重新定位	The content is still being processed, please stop and then relocate.	內容仍在處理中，請停止後重新定位	内容はまだ処理中です。停止してから場所を指定し直してください。
 内嵌字幕无法读取	内嵌字幕无法读取	Embedded subtitles cannot be read	內嵌字幕無法讀取	埋め込み字幕を読み取れません
 内嵌字幕（轨道 {}）	内嵌字幕（轨道 {}）	Embedded subtitles (track {})	內嵌字幕（軌道 {}）	埋め込み字幕 (トラック {})
@@ -881,7 +881,7 @@ Z 到 A	Z 到 A	Z to A	Z 到 A	Z から A
 文件夹尚未恢复：{}	文件夹尚未恢复：{}	Folder has not been restored: {}	資料夾尚未恢復：{}	フォルダーは復元されていません: {}
 文件夹已不存在，请选择其他文件夹	文件夹已不存在，请选择其他文件夹	The folder no longer exists, please choose another folder	資料夾已不存在，請選擇其他資料夾	フォルダーはもう存在しません。別のフォルダーを選択してください
 文件夹已不存在，请重新扫描笔记库	文件夹已不存在，请重新扫描笔记库	The folder no longer exists, please scan the note library again	資料夾已不存在，請重新掃描筆記庫	フォルダーはもう存在しません。ノート ライブラリをもう一度スキャンしてください
-文件夹已删除。请选择其他文件夹，或保存到未分类。	文件夹已删除。请选择其他文件夹，或保存到未分类。	The folder has been deleted. Please choose another folder or save to Uncategorized.	資料夾已刪除。請選擇其他資料夾，或儲存到未分類。	フォルダーが削除されました。別のフォルダーを選択するか、未分類に保存してください。
+文件夹已删除。请选择其他文件夹，或保存到未分类。	文件夹已删除。请选择其他文件夹，或保存到未分类。	The folder has been deleted. Please choose another folder or save to Unfiled.	資料夾已刪除。請選擇其他資料夾，或儲存到未分類。	フォルダーが削除されました。別のフォルダーを選択するか、未分類に保存してください。
 文件夹已删除，请重新选择	文件夹已删除，请重新选择	The folder has been deleted, please select again	資料夾已刪除，請重新選擇	フォルダーが削除されました。もう一度選択してください
 文件夹已恢复，原损坏文件已另存	文件夹已恢复，原损坏文件已另存	The folder has been restored; the original damaged file was saved separately.	資料夾已恢復，原損壞檔案已另存	フォルダーを復元しました。元の破損ファイルは別に保存されています。
 文件夹归属暂未更新：{}	文件夹归属暂未更新：{}	Folder assignment not updated yet: {}	資料夾歸屬暫未更新：{}	フォルダーの割り当てはまだ更新されていません: {}
