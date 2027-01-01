@@ -29,7 +29,7 @@ pub fn pieces(text: &str) -> Vec<Piece<'_>> {
         let display = bytes.get(i + 1) == Some(&b'$');
         let open = i + if display { 2 } else { 1 };
         let Some(close) = closing(text, open, display) else {
-            i += 1;
+            i = open;
             continue;
         };
         let latex = &text[open..close];
@@ -238,6 +238,17 @@ mod tests {
         );
         assert_eq!(pieces("\\$ 不是公式"), vec![Piece::Text("\\$ 不是公式")]);
         assert_eq!(pieces("未闭合 $x"), vec![Piece::Text("未闭合 $x")]);
+    }
+
+    #[test]
+    fn unclosed_display_math_leaves_the_next_inline_formula_alone() {
+        let formula = Piece::Math {
+            latex: "x",
+            display: false,
+        };
+        assert_eq!(pieces("$$foo$x$"), vec![Piece::Text("$$foo"), formula]);
+        assert_eq!(pieces("$$foo$bar"), vec![Piece::Text("$$foo$bar")]);
+        assert_eq!(pieces("$$"), vec![Piece::Text("$$")]);
     }
 
     #[test]
